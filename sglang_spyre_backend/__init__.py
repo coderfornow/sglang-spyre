@@ -107,6 +107,25 @@ def _install_when_imported(target: str, module: str, func: str) -> None:
     sys.meta_path.insert(0, _Finder())
 
 
+def register_cli_choices():
+    """General plugin: accept ``--attention-backend spyre|spyre_paged`` on the CLI.
+
+    ``load_plugins()`` runs before the server argument parser is built, while the
+    platform plugin is resolved only afterwards. Without this, ``launch_server``
+    rejects ``spyre_paged``, and leaving the flag unset does not help: on
+    ``--device cpu`` SGLang's CPU default (intel_amx, then torch_native) is
+    resolved before the platform's ``apply_server_args_defaults`` runs.
+    """
+    from sglang.srt.arg_groups.choices import (
+        ATTENTION_BACKEND_CHOICES,
+        add_attention_backend_choices,
+    )
+
+    add_attention_backend_choices(
+        [c for c in ("spyre", "spyre_paged") if c not in ATTENTION_BACKEND_CHOICES]
+    )
+
+
 def activate():
     """Return platform class name if Spyre hardware is available.
 

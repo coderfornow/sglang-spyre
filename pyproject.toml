@@ -46,6 +46,9 @@ Issues = "https://github.com/torch-spyre/sglang-spyre/issues"
 [project.entry-points."sglang.srt.platforms"]
 spyre = "sglang_spyre_backend:activate"
 
+[project.entry-points."sglang.srt.plugins"]
+spyre_cli_choices = "sglang_spyre_backend:register_cli_choices"
+
 [tool.setuptools.packages.find]
 include = ["sglang_spyre_backend*", "sglang_oot_patches*"]
 
