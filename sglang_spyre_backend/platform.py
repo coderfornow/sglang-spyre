@@ -1,5 +1,7 @@
 """SpyreSRTPlatform — SGLang SRT backend for IBM Spyre AIU."""
 
+import contextlib
+
 from sglang.srt.platforms.interface import SRTPlatform
 
 from sglang_spyre_backend.device import SpyreDeviceMixin
@@ -12,7 +14,7 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
     - No CUDA graph capture/replay
     - FP16 compute, matching the current spyre-inference compatibility contract
     - KV cache lives on Spyre in a dense slot-major layout and uses indirect access
-    - TP=1 only (TP>1 requires spyreccl all_reduce, not yet stable)
+    - TP>1: one scheduler process per card, spyreccl collectives
     - Static shapes only (Spyre Inductor cannot handle SymInt)
     """
 
@@ -57,16 +59,47 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
         if getattr(server_args, "watchdog_timeout", 300) < 3600:
             server_args.watchdog_timeout = 3600
 
-        # TP=1 only
-        if getattr(server_args, "tp_size", 1) > 1:
-            raise ValueError(
-                "SpyreSRTPlatform: tensor parallelism > 1 is not yet supported. "
-                "Set --tp-size 1."
-            )
+        # TP>1: one scheduler process per card. spyreccl reads the rank
+        # variables when libspyre_comms is loaded, which happens at the first
+        # sglang import in the scheduler process, before its tp_rank is known.
+        # So set them in the parent around each scheduler's start through
+        # reindex_device_id(), which SGLang calls only with this flag set.
+        tp_size = getattr(server_args, "tp_size", 1)
+        if getattr(server_args, "pp_size", 1) > 1 or getattr(server_args, "dp_size", 1) > 1:
+            raise ValueError("SpyreSRTPlatform: only tensor parallelism is supported.")
+        self._spyre_tp_size = tp_size
+        if tp_size > 1:
+            import os
+
+            os.environ["SGLANG_ONE_VISIBLE_DEVICE_PER_PROCESS"] = "1"
 
     # ------------------------------------------------------------------
     # Subsystem factory methods
     # ------------------------------------------------------------------
+
+    @contextlib.contextmanager
+    def reindex_device_id(self, device_id: int):
+        """Give the scheduler process about to start its spyreccl rank.
+
+        The child inherits os.environ at start(); the parent's values are
+        restored afterwards. The card index stays device_id: every rank sees
+        all attached cards, as under torchrun in spyre-inference.
+        """
+        import os
+
+        world = str(getattr(self, "_spyre_tp_size", 1))
+        keys = ("RANK", "LOCAL_RANK", "WORLD_SIZE", "LOCAL_WORLD_SIZE")
+        saved = {k: os.environ.get(k) for k in keys}
+        os.environ.update(RANK=str(device_id), LOCAL_RANK=str(device_id),
+                          WORLD_SIZE=world, LOCAL_WORLD_SIZE=world)
+        try:
+            yield device_id
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def get_default_attention_backend(self) -> str:
         return "spyre_paged"
@@ -201,7 +234,7 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
 
         # 3. pin device + ensure the device-module stubs are present
         if hasattr(torch, "spyre"):
-            torch.spyre.set_device(0)
+            torch.spyre.set_device(int(os.environ.get("LOCAL_RANK", "0")))
             from sglang_spyre_backend import _install_device_module_stubs
 
             _install_device_module_stubs(torch.spyre)
@@ -217,6 +250,13 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
                 _ = torch.zeros(1, device="spyre")
             except Exception:
                 pass
+
+        # 3b. TP>1: spyreccl process groups and Spyre-tensor all_reduce. Runs
+        #     before ModelRunner.init_torch_distributed builds the groups.
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+            from sglang_spyre_backend.distributed import install_tp_collectives
+
+            install_tp_collectives()
 
         # 4. Register the attention backends + on-device ops NOW (safe here:
         #    init_backend runs after sglang.srt is fully imported, unlike
