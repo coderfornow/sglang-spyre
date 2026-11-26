@@ -108,8 +108,23 @@ python -m sglang_oot_patches.apply
 
 ### IBM Z (s390x)
 
-The same `uv sync --frozen` flow applies on Z, with these differences, all
-declared in `pyproject.toml`:
+Sync into the spyre-inference runtime image's venv, so its prebuilt s390x
+packages are reused, and with the image's Spyre libraries on the library path,
+so torch-spyre builds against them:
+
+```bash
+source <spyre-libs>/env.sh   # or the image's ibm-aiu-setup.sh
+UV_PROJECT_ENVIRONMENT=/app/.venv uv sync --frozen
+uv pip install --python /app/.venv/bin/python --no-deps /wheelhouse/ortools-*.whl
+dnf install -y libsndfile
+```
+
+OR-Tools has no s390x wheel on PyPI, and the lock installs it on x86 only, so
+`uv sync` removes the image's copy; reinstall it from the image's wheelhouse
+(torch-spyre's default CP-SAT layout solver needs it). `soundfile`, which
+SGLang imports at startup, has no bundled `libsndfile` on s390x.
+
+The other differences are declared in `pyproject.toml`:
 
 - SGLang 0.5.21 publishes only x86_64/aarch64 wheels and no sdist, so Z builds
   it from the pinned commit with `SGLANG_BUILD_RUST_EXTS=none`. No Rust
@@ -124,9 +139,15 @@ declared in `pyproject.toml`:
   from SGLang's own Apple Silicon stub. torch's `has_triton()` stays False.
 - torchvision 0.28.0 is built from its release tag. `pyarrow` is expected in
   the runtime image. The `protobuf` and `pandas` pins follow spyre-inference.
-- About 20 dependencies build from source on Z (numpy, scipy, pillow, pyzmq,
-  xgrammar, and the Rust-based orjson, tiktoken, llguidance, openai-harmony,
-  outlines-core). The image needs a C/C++ toolchain, CMake and Rust.
+- orjson, llguidance, msgspec, pillow, pandas, setproctitle, uvloop, lxml,
+  markupsafe and grpcio are pinned on Z to the versions the image ships, so
+  they are not rebuilt (orjson 3.12 needs a newer rustc than the image has).
+- SGLang's exact pins (xgrammar, apache-tvm-ffi, openai-harmony,
+  outlines-core, sentencepiece), pycryptodomex, torch-spyre and torchvision
+  still build from source. xgrammar is built without LTO, whose link fails
+  GCC's `-Werror=odr`. The image needs a C/C++ toolchain, CMake and Rust.
+- `py-spy` has no s390x port and is skipped; SGLang's hang watchdog runs
+  without it.
 
 `torch-spyre` must be built on a supported Spyre host with the IBM runtime and
 compiler available. Set the rank variables before importing torch-spyre:
