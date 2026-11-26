@@ -106,6 +106,28 @@ source .venv/bin/activate
 python -m sglang_oot_patches.apply
 ```
 
+### IBM Z (s390x)
+
+The same `uv sync --frozen` flow applies on Z, with these differences, all
+declared in `pyproject.toml`:
+
+- SGLang 0.5.21 publishes only x86_64/aarch64 wheels and no sdist, so Z builds
+  it from the pinned commit with `SGLANG_BUILD_RUST_EXTS=none`. No Rust
+  toolchain is needed for SGLang itself; without its Rust extensions it uses
+  the Python radix TreeCore.
+- SGLang's CUDA-only requirements (`sglang-kernel`, DeepEP/DeepGEMM,
+  FlashInfer, CUTLASS DSL, NVSHMEM, TileLang, numba, torchcodec and similar)
+  are skipped on Z. None is imported on the engine, scheduler or HTTP-server
+  path.
+- Triton has no Z build, but SGLang imports it at module load.
+  `shims/triton_stub` installs an import-only `triton` stand-in on Z, adapted
+  from SGLang's own Apple Silicon stub. torch's `has_triton()` stays False.
+- torchvision 0.28.0 is built from its release tag. `pyarrow` is expected in
+  the runtime image. The `protobuf` and `pandas` pins follow spyre-inference.
+- About 20 dependencies build from source on Z (numpy, scipy, pillow, pyzmq,
+  xgrammar, and the Rust-based orjson, tiktoken, llguidance, openai-harmony,
+  outlines-core). The image needs a C/C++ toolchain, CMake and Rust.
+
 `torch-spyre` must be built on a supported Spyre host with the IBM runtime and
 compiler available. Set the rank variables before importing torch-spyre:
 

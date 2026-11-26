@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sglang-spyre-triton-stub"
+version = "0.1.0"
+description = "Import-only stand-in for triton on hosts with no triton build (IBM Z)"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+
+[tool.setuptools]
+packages = ["triton"]
