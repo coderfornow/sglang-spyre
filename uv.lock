@@ -49,15 +49,15 @@ members = [
     "sglang-spyre-triton-stub",
 ]
 constraints = [
-    { name = "grpcio", marker = "platform_machine == 's390x'", specifier = "==1.85.1" },
-    { name = "grpcio-health-checking", marker = "platform_machine == 's390x'", specifier = "==1.85.1" },
-    { name = "grpcio-reflection", marker = "platform_machine == 's390x'", specifier = "==1.85.1" },
+    { name = "grpcio", marker = "platform_machine == 's390x'", specifier = "==1.85.4" },
+    { name = "grpcio-health-checking", marker = "platform_machine == 's390x'", specifier = "==1.85.4" },
+    { name = "grpcio-reflection", marker = "platform_machine == 's390x'", specifier = "==1.85.4" },
     { name = "llguidance", marker = "platform_machine == 's390x'", specifier = "==1.7.6" },
     { name = "lxml", marker = "platform_machine == 's390x'", specifier = "==6.1.3" },
     { name = "markupsafe", marker = "platform_machine == 's390x'", specifier = "==3.0.4" },
     { name = "msgspec", marker = "platform_machine == 's390x'", specifier = "==0.22.0" },
     { name = "orjson", marker = "platform_machine == 's390x'", specifier = "==3.11.9" },
-    { name = "pandas", marker = "platform_machine == 's390x'", specifier = "==3.0.6" },
+    { name = "pandas", marker = "platform_machine == 's390x'", specifier = "==3.1.1" },
     { name = "pandas", marker = "platform_machine == 's390x'", specifier = "!=3.1.0" },
     { name = "pillow", marker = "platform_machine == 's390x'", specifier = "==13.0.0" },
     { name = "protobuf", marker = "platform_machine == 's390x'", specifier = "==7.36.1" },
@@ -839,7 +839,7 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
     { name = "packaging" },
     { name = "pandas", version = "3.0.5", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 's390x'" },
-    { name = "pandas", version = "3.0.6", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
+    { name = "pandas", version = "3.1.1", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
     { name = "pyarrow", marker = "platform_machine != 's390x'" },
     { name = "pyyaml" },
     { name = "requests" },
@@ -1218,7 +1218,7 @@ wheels = [
 
 [[package]]
 name = "grpcio"
-version = "1.85.1"
+version = "1.85.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and platform_machine == 's390x' and sys_platform == 'win32'",
@@ -1237,13 +1237,13 @@ resolution-markers = [
 dependencies = [
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f0/03/f9e805772d4d01da2a1754a5f63c58601eacaf8f1e878729217188de7d16/grpcio-1.85.1.tar.gz", hash = "sha256:5f530287d5de5f7f66089ead81de44f6787162944dab3922efa65dfdff108a1d", size = 14091456, upload-time = "2026-10-30T16:01:16.909Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/90/c7/37a4a43210ef2ecbf570a84e66c61c8a197db3c4057dc23b20263875f9af/grpcio-1.85.4.tar.gz", hash = "sha256:45c4efd77dbfbb92cfebe493518c7e2a97ef3f4da2673508f81214b7493d7cca", size = 14119566, upload-time = "2026-11-24T10:08:14.94Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/81/0f/80bd2a767a8cb78e9c257b9062f9786b67c3ce26d403825545ba2e9a79ad/grpcio-1.85.1-cp311-cp311-macosx_11_0_universal2.whl", hash = "sha256:cfa9bf4daed57dd5bd5fac4be3276f5dc1703f41abf4df0737f4e7952705cbc6", size = 12654220, upload-time = "2026-10-30T15:59:14.324Z" },
-    { url = "https://files.pythonhosted.org/packages/c6/ee/f60cfacd679fe811944be391c899955c3d9c7e07db922b47e535ddda550c/grpcio-1.85.1-cp312-cp312-macosx_11_0_universal2.whl", hash = "sha256:658a9d89c5736bf4aa3ef4ecbc79528e26d8e23c5e1c83417d2870a1a06063e5", size = 12633025, upload-time = "2026-10-30T15:59:37.66Z" },
-    { url = "https://files.pythonhosted.org/packages/b0/98/530af74d704dc8e79c79b26888af44ccbdd1827bfabc9cb405b3d4cc184e/grpcio-1.85.1-cp313-cp313-macosx_11_0_universal2.whl", hash = "sha256:6bb4bbb5cb46010687db552fd88852c405595814fb7d435b072124bd6b93f827", size = 12629341, upload-time = "2026-10-30T16:00:01.159Z" },
-    { url = "https://files.pythonhosted.org/packages/12/92/35bcee92bcfc2b0f66290a5dd6dd23ced7b9423fe269cf4495136e73d55b/grpcio-1.85.1-cp314-cp314-macosx_11_0_universal2.whl", hash = "sha256:90a7e0f26de39d15f5c741b8848bb2065c9ab7351c57d4fc973ff5cbda0cb9c7", size = 12640307, upload-time = "2026-10-30T16:00:28.969Z" },
-    { url = "https://files.pythonhosted.org/packages/40/45/1868c12c18058d778fcecee0e04c867891a82d983d2dd0de2639158aa960/grpcio-1.85.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:e909e0f9145a555d3968dd2a448616b0d3cb58748b9e2053de3e7974b3e429bc", size = 12657793, upload-time = "2026-10-30T16:00:55.335Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/2b/ea053a05f4539f417dc129c2ea884770af81b838121065cccb669c9141d7/grpcio-1.85.4-cp311-cp311-macosx_11_0_universal2.whl", hash = "sha256:50478e311857e6aa8ed8d5d4df029dc814e8d7a01b49670156cf1d1e75d15476", size = 12654886, upload-time = "2026-11-24T10:06:20.372Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/cb/0e6cc6b5572c8342f252da091ac76d72089f3d43023de9cb4ac8a1279d25/grpcio-1.85.4-cp312-cp312-macosx_11_0_universal2.whl", hash = "sha256:fdef87319acc8cf73b31c0c010139a4c2b68452772cde86e63634a1100eafe20", size = 12632721, upload-time = "2026-11-24T10:06:43.363Z" },
+    { url = "https://files.pythonhosted.org/packages/89/09/90998ae20d4447630a8ddc40ab5adecbfa453bd799623448e31d398a1d1e/grpcio-1.85.4-cp313-cp313-macosx_11_0_universal2.whl", hash = "sha256:430ab5e72d230d571cc30b4fbf60cf626c443ac39860092f76dfaff28bf0f300", size = 12629518, upload-time = "2026-11-24T10:07:06.272Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/7e/ecac0ba1f209b667d3b1e14da69fb46256b9e282edce0c15d47c9882d4c4/grpcio-1.85.4-cp314-cp314-macosx_11_0_universal2.whl", hash = "sha256:2a471210eace83a9f2cd7445700a7f41eab2c261bfd56e02330105476200e47b", size = 12640253, upload-time = "2026-11-24T10:07:31.344Z" },
+    { url = "https://files.pythonhosted.org/packages/51/40/ea0f1e9dfa851abeb43598b33c0446d3d4c36b1c2ad0bd0ac1dae105eaa4/grpcio-1.85.4-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:9d90638d13d8fa2cf32eda5ab8ad648ddcb1ba32dd6c05a57a52f1c98903b778", size = 12658332, upload-time = "2026-11-24T10:07:54.064Z" },
 ]
 
 [[package]]
@@ -1283,7 +1283,7 @@ wheels = [
 
 [[package]]
 name = "grpcio-health-checking"
-version = "1.85.1"
+version = "1.85.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and platform_machine == 's390x' and sys_platform == 'win32'",
@@ -1300,12 +1300,12 @@ resolution-markers = [
     "python_full_version < '3.12' and platform_machine == 's390x' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "grpcio", version = "1.85.1", source = { registry = "https://pypi.org/simple" } },
+    { name = "grpcio", version = "1.85.4", source = { registry = "https://pypi.org/simple" } },
     { name = "protobuf", version = "7.36.1", source = { registry = "https://pypi.org/simple" } },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9a/2c/ca51c42fbebecffa7129b347b95a2753b7c1a37db80803abef72e46390f8/grpcio_health_checking-1.85.1.tar.gz", hash = "sha256:93a5eeb29262165949b32fdaa86505f11018d1b8161382ee373a85530b11d281", size = 17986, upload-time = "2026-10-30T16:05:20.323Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/af/57/8555c4dcf8efe2e216b02e7eb1a07f24ae30194f126929ef5192c15f1300/grpcio_health_checking-1.85.4.tar.gz", hash = "sha256:5d9a36b3baa6642acee337d85ae8e6de129502b0e29da3542bfea884d614770a", size = 18160, upload-time = "2026-11-24T10:13:44.958Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0e/87/9be2c7b713907545cb88f5cd318107a58c77cdc146198f6175122d0aa931/grpcio_health_checking-1.85.1-py3-none-any.whl", hash = "sha256:05e1cb0cc69706f89e884d219c9b2b9da4f561c1c610e9987ee4492b9c826ad1", size = 20011, upload-time = "2026-10-30T16:03:53.049Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/a2/eeff664098b58375d93057fa6d7ab8ad546e7de7dd89684870ad0a4c22ce/grpcio_health_checking-1.85.4-py3-none-any.whl", hash = "sha256:b726d75eeeee456b4a64344fd8c3b58b4d8737ec777b0db508baf1e57389489a", size = 20011, upload-time = "2026-11-24T10:12:27.291Z" },
 ]
 
 [[package]]
@@ -1345,7 +1345,7 @@ wheels = [
 
 [[package]]
 name = "grpcio-reflection"
-version = "1.85.1"
+version = "1.85.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and platform_machine == 's390x' and sys_platform == 'win32'",
@@ -1362,12 +1362,12 @@ resolution-markers = [
     "python_full_version < '3.12' and platform_machine == 's390x' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "grpcio", version = "1.85.1", source = { registry = "https://pypi.org/simple" } },
+    { name = "grpcio", version = "1.85.4", source = { registry = "https://pypi.org/simple" } },
     { name = "protobuf", version = "7.36.1", source = { registry = "https://pypi.org/simple" } },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3d/57/6dd3f295af8c5b0516ae58b252fad8f07eb18c13b6e81db04b3537740574/grpcio_reflection-1.85.1.tar.gz", hash = "sha256:a3257f35cc817e372cfe330ba3411fc0c61f23b09a94dd2d8f91185955c5533c", size = 19286, upload-time = "2026-10-30T16:05:24.857Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a6/92/9e57e72d77af61d944638107aca10eb36e7b1ec41f2aee1262649e4c2e4a/grpcio_reflection-1.85.4.tar.gz", hash = "sha256:f4704dc50f5d971ba27a11b35c79b0ee9d5f4ff6ced9f232502dcbbcdf4e7298", size = 19454, upload-time = "2026-11-24T10:13:49.589Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d5/08/5dc0713f8b4250d4c2b01eace5572b89d6a3a8ec398cfb4834979d22c222/grpcio_reflection-1.85.1-py3-none-any.whl", hash = "sha256:476f98ec652a5d69f837781ef44c9ff65ebc116e58a6c1dc7712526ac071262a", size = 22987, upload-time = "2026-10-30T16:05:10.067Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/c2/76d12263c184aed2b0bff2303b30c8b179c889f1e10d00079c91054d5e89/grpcio_reflection-1.85.4-py3-none-any.whl", hash = "sha256:30ad090e9876e5bd38c2b31b33f4f807b179e79aedbb5e2eb9b8333735d106c3", size = 22987, upload-time = "2026-11-24T10:13:35.355Z" },
 ]
 
 [[package]]
@@ -3467,7 +3467,7 @@ wheels = [
 
 [[package]]
 name = "pandas"
-version = "3.0.6"
+version = "3.1.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and platform_machine == 's390x' and sys_platform == 'win32'",
@@ -3489,9 +3489,9 @@ dependencies = [
     { name = "python-dateutil" },
     { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e2/17/d7b106e05bfa642e8694451e7d3d759c6a241c5386a5d962e4f66c047e06/pandas-3.0.6.tar.gz", hash = "sha256:66b07ef7315a31bfe1089cd3d71a7de781c9dca986762d0b4fe7c0ef17465d10", size = 4667686, upload-time = "2026-09-17T23:23:18.345Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/17/ca/24c6bc92aca3d366146358e47f1d374c0e1a50763ef226fc71eff20a63fb/pandas-3.1.1.tar.gz", hash = "sha256:05fed3e3b7c99b226f160e29d7d6cb7ef39638c758cbfe42b3f24ba34f04b859", size = 5936163, upload-time = "2026-11-04T15:08:01.994Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c7/33/5b717af24d2f27995e51e0875a269dddd373045216e34cf62e3aa764eaa1/pandas-3.0.6-cp312-cp312-pyemscripten_2024_0_wasm32.whl", hash = "sha256:2a8fc94be2ee5f1d86f97aacd8cc566f81680b6498e76f3007421bb5d98151bf", size = 7118499, upload-time = "2026-09-17T23:21:07.661Z" },
+    { url = "https://files.pythonhosted.org/packages/37/39/46c0cc0c270e084af94f112f958c338c3ef067be38d2cfa34fe7a7c8f110/pandas-3.1.1-cp312-cp312-pyemscripten_2024_0_wasm32.whl", hash = "sha256:6705575b65750e4494b4f9328eed8cb263b4b809984d4eeb8f492a3e804b0c53", size = 8092796, upload-time = "2026-11-04T15:06:07.051Z" },
 ]
 
 [[package]]
@@ -5468,7 +5468,7 @@ version = "0.4.16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "grpcio", version = "1.83.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 's390x'" },
-    { name = "grpcio", version = "1.85.1", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
+    { name = "grpcio", version = "1.85.4", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
     { name = "protobuf", version = "6.33.6", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 's390x'" },
     { name = "protobuf", version = "7.36.1", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
 ]
@@ -5483,11 +5483,11 @@ version = "0.9.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "grpcio", version = "1.83.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 's390x'" },
-    { name = "grpcio", version = "1.85.1", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
+    { name = "grpcio", version = "1.85.4", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
     { name = "grpcio-health-checking", version = "1.82.0rc2", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 's390x'" },
-    { name = "grpcio-health-checking", version = "1.85.1", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
+    { name = "grpcio-health-checking", version = "1.85.4", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
     { name = "grpcio-reflection", version = "1.82.0rc2", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 's390x'" },
-    { name = "grpcio-reflection", version = "1.85.1", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
+    { name = "grpcio-reflection", version = "1.85.4", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
     { name = "smg-grpc-proto" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/29/12/e182d36cce97df2f558c5d0dc2de25a916d667a4d9e903aa931cea2e12e9/smg_grpc_servicer-0.9.1.tar.gz", hash = "sha256:1e3e18fe7db76bd4f320876366d14ba4cd2b5c0aea46c08c3457708cd6d95dbf", size = 113093, upload-time = "2026-08-26T08:28:16.405Z" }
