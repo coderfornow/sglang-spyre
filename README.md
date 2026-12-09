@@ -89,7 +89,9 @@ applicable (vLLM scheduler or runner plumbing) or out of scope.
 
 ## Current scope
 
-- Decoder-only text generation, tensor parallel size 1, FP16.
+- Decoder-only text generation, FP16, tensor parallel size 1, 2 or 4
+  (granite-3.3-8b-instruct validated at each on x86 and on IBM Z; bf16 at TP>1
+  and pipeline or data parallelism are rejected).
 - SGLang RadixCache with 128-token pages (spyre-inference's default block size).
 - `max_running_requests=1` is the validated configuration; the builder and the
   batched decode kernel accept several sequences, as in spyre-inference.
@@ -117,6 +119,24 @@ compiler available. Set the rank variables before importing torch-spyre:
 export TORCH_DEVICE_BACKEND_AUTOLOAD=0
 export RANK=0 WORLD_SIZE=1 LOCAL_RANK=0 LOCAL_WORLD_SIZE=1
 ```
+
+### IBM Z (s390x)
+
+The lock resolves for both x86_64 and s390x, so `uv sync --frozen` is the same
+command on Z, with these differences:
+
+- PyPI has no s390x wheels for SGLang or many of its dependencies. SGLang 0.5.23
+  is built from its release commit without the Rust extensions, its CUDA-only
+  requirements are skipped, and `shims/triton_stub` stands in for triton so
+  `import sglang` succeeds. Seed the venv with the runtime image's
+  `/wheelhouse/*s390x*.whl` first so the pinned compiled dependencies are not
+  rebuilt from source.
+- SGLang imports `soundfile`, which needs `libsndfile` from the OS.
+- On Spyre virtual functions (`FLEX_DEVICE=VF`), TP2 overflows spyre-comms'
+  default 1024-entry per-peer message table (`Exceeded HMLT size 1024`). Set
+  `SPYRE_COMMS_HDMA_VF_MAX_MESSAGES=4096` before launching; the TP worker
+  processes inherit it. TP4 and physical functions don't need it
+  ([docs/issues/tp-gt1-spyre-all-reduce.md](docs/issues/tp-gt1-spyre-all-reduce.md)).
 
 ## Run
 

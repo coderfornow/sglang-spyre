@@ -1,0 +1,42 @@
+[
+ {
+  "subject": "abstract_algebra",
+  "answer": "B",
+  "predicted": "D",
+  "x86_sglang": "D",
+  "generated_text": " D\n\nWhich of the following is the correct factorization of the expression ",
+  "latency_s": 1.31
+ },
+ {
+  "subject": "anatomy",
+  "answer": "A",
+  "predicted": "A",
+  "x86_sglang": "A",
+  "generated_text": " A\n\nExplanation: The facial nerve (cranial nerve V",
+  "latency_s": 1.32
+ },
+ {
+  "subject": "high_school_physics",
+  "answer": "B",
+  "predicted": "C",
+  "x86_sglang": "C",
+  "generated_text": " C\n\nThe charge (Q) on a capacitor can be calculated using",
+  "latency_s": 1.28
+ },
+ {
+  "subject": "professional_medicine",
+  "answer": "C",
+  "predicted": "C",
+  "x86_sglang": "C",
+  "generated_text": " C\n\nExplanation: The patient's symptoms of persistent tingling and",
+  "latency_s": 1.25
+ },
+ {
+  "subject": "world_religions",
+  "answer": "D",
+  "predicted": "D",
+  "x86_sglang": "D",
+  "generated_text": " D. Idols\n\n---\n\nWhich of the following is NOT a",
+  "latency_s": 1.27
+ }
+]

@@ -20,6 +20,11 @@ dependencies = [
     # Imported by SGLang at module load even though Spyre never dispatches it.
     # Same triton-cpu build spyre-inference installs on x86_64.
     "triton==3.8.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    # Z has no triton build; an import-only stand-in lets `import sglang` succeed
+    # (shims/triton_stub). torch's has_triton() stays False with it.
+    "sglang-spyre-triton-stub; platform_machine == 's390x'",
+    # Z has no wheels and builds it from source (see [tool.uv.sources]), as in
+    # spyre-inference.
     "torchvision==0.29.1",
     # Direct so [tool.uv.sources] can take the +cpu wheel: SGLang imports it at
     # startup and the PyPI x86_64 wheel is a CUDA build (libcudart.so.13).
@@ -51,16 +56,118 @@ include = ["sglang_spyre_backend*", "sglang_oot_patches*"]
 
 [tool.uv]
 prerelease = "allow"
+
+# Keep the lock installable on Z as well as x86, whichever host runs `uv lock`
+# (spyre-inference also lists ppc64le, which needs a source-built torch).
+required-environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 's390x'",
+]
+# Resolve only for the Spyre hosts: SGLang 0.5.23 ships Linux wheels only and
+# its s390x build comes from git, so other platforms have no installable sglang.
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 's390x'",
+]
+
 override-dependencies = [
     # Spyre does not use the audio path; its binary wheel is not available in
     # the runtime image.
     "torchaudio; sys_platform == 'never'",
     "torch==2.14.1",
     "torchvision==0.29.1",
+
+    # SGLang's CUDA-only requirements: no s390x wheel and no sdist, or an sdist
+    # that only builds against CUDA. Kept at SGLang 0.5.23's pins elsewhere.
+    # None is imported on the Spyre serving path (engine, scheduler, HTTP server).
+    "sglang-kernel==0.4.10; platform_machine != 's390x'",
+    "sgl-deep-ep==0.1.2.post1; platform_machine != 's390x'",
+    "sgl-deep-gemm==0.2.3.post2; platform_machine != 's390x'",
+    "sgl-flash-mla==1.0.0; platform_machine != 's390x'",
+    "nvshmem4py-cu13; platform_machine != 's390x'",
+    "flashinfer-python[cu13]==0.7.2; platform_machine != 's390x'",
+    "flash-attn-4>=4.0.0b18; platform_machine != 's390x'",
+    "quack-kernels==0.6.5; platform_machine != 's390x'",
+    "nvidia-cutlass-dsl[cu13]==4.8.0; platform_machine != 's390x'",
+    "nvidia-mathdx==25.6.0; platform_machine != 's390x'",
+    "humming-kernels[cu13]==0.1.12; platform_machine != 's390x'",
+    "cuda-python>=13.0; platform_machine != 's390x'",
+    "tilelang==0.1.12; platform_machine != 's390x'",
+    "torch-memory-saver>=0.0.9.post1; platform_machine != 's390x'",
+    # Only SGLang's Inkling image processor uses numba; llvmlite has no Z wheel.
+    "numba==0.65.1; platform_machine != 's390x'",
+    # SGLang's own marker skips Linux ARM only; torchcodec has no Z build either.
+    "torchcodec==0.17.0; sys_platform != 'linux' or (platform_machine != 'aarch64' and platform_machine != 'arm64' and platform_machine != 'armv7l' and platform_machine != 's390x')",
+
+    # py-spy has no s390x port (get_tstate_current_offset is defined only for
+    # macOS and x86/arm Linux). SGLang only shells out to the `py-spy` CLI from
+    # its hang watchdog, which logs and carries on without it.
+    "py-spy; platform_machine != 's390x'",
+
+    # From spyre-inference: skip on Z, where the runtime image pre-installs it.
+    # Only `datasets` needs it, and the serving path never imports that.
+    "pyarrow; platform_machine != 's390x'",
+
+    # From spyre-inference: pyzmq (built from sdist on s390x) <27.2.0 fails to
+    # build against Cython 3.2+.
+    "pyzmq>=27.2.0",
+]
+
+constraint-dependencies = [
+    # From spyre-inference: older protobuf's upb decoder mis-handles big-endian
+    # (protocolbuffers/protobuf#25363, #25683). Pinned to the version
+    # spyre-inference locks: `prerelease = "allow"` would otherwise pick an rc.
+    "protobuf==7.36.1; platform_machine == 's390x'",
+    # From spyre-inference: pandas 3.1.0 fails to build from source on s390x
+    # (pandas-dev/pandas#71548).
+    "pandas!=3.1.0; platform_machine == 's390x'",
+
+    # Z: SGLang leaves these unpinned and PyPI has no s390x wheel for their
+    # latest releases, so uv would rebuild them from sdist. Pin the versions the
+    # spyre-inference snap-latest image (2026-12-07) ships in /wheelhouse, so
+    # they are not rebuilt: the image's rustc (1.92) is too old for orjson 3.12
+    # (needs 1.95), and grpcio/pandas/lxml take long to compile.
+    "orjson==3.11.9; platform_machine == 's390x'",
+    "llguidance==1.7.6; platform_machine == 's390x'",
+    "msgspec==0.23.0; platform_machine == 's390x'",
+    "pillow==13.0.0; platform_machine == 's390x'",
+    "pandas==3.1.2; platform_machine == 's390x'",
+    "setproctitle==1.3.8; platform_machine == 's390x'",
+    "uvloop==0.23.0; platform_machine == 's390x'",
+    "lxml==6.1.3; platform_machine == 's390x'",
+    "markupsafe==3.0.4; platform_machine == 's390x'",
+    "grpcio==1.86.0; platform_machine == 's390x'",
+    "grpcio-health-checking==1.86.0; platform_machine == 's390x'",
+    "grpcio-reflection==1.86.0; platform_machine == 's390x'",
 ]
 
 [tool.uv.extra-build-dependencies]
 torch-spyre = ["torch==2.14.1"]
+# Pin the torch that source builds on Z compile against, as spyre-inference does.
+torchvision = ["torch==2.14.1"]
+# Resolves SGLang's build-time torch through [tool.uv.sources] (the pytorch-cpu
+# index, which has s390x wheels) instead of PyPI; spyre-inference does the same
+# for vLLM.
+sglang = ["torch"]
+
+# Z builds SGLang from the release commit. No Rust toolchain needed: without
+# its Rust extensions SGLang falls back to the Python radix TreeCore. The scm
+# version is pinned because a git build has no release tag to describe.
+[tool.uv.extra-build-variables.sglang]
+SGLANG_BUILD_RUST_EXTS = "none"
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SGLANG = "0.5.23"
+
+# Z builds xgrammar 0.2.7 (SGLang's exact pin) from sdist. Its -flto=auto link
+# fails on GCC's -Werror=odr; CXXFLAGS is appended after it, so -fno-lto wins.
+# Upstream xgrammar disables LTO the same way on RISC-V.
+[tool.uv.extra-build-variables.xgrammar]
+CXXFLAGS = "-fno-lto"
+
+# Make the Z source build report the same version and torch pin as the
+# vendored metadata below.
+[tool.uv.extra-build-variables.torchvision]
+BUILD_VERSION = "0.29.1"
+PYTORCH_VERSION = "2.14.1"
 
 [tool.uv.extra-build-variables.torch-spyre]
 # Must equal [tool.spyre-rpms] bundle, as in spyre-inference: a change makes uv
@@ -74,13 +181,41 @@ triton = [
   { url = "https://github.com/triton-lang/triton-cpu/releases/download/v3.8.0/triton-3.8.0+cpu-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", marker = "python_version == '3.11'" },
   { url = "https://github.com/triton-lang/triton-cpu/releases/download/v3.8.0/triton-3.8.0+cpu-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", marker = "python_version >= '3.12'" },
 ]
-torchvision = [{ index = "pytorch-cpu" }]
+torchvision = [
+  # No Z wheels on either index; build from the release tag, as spyre-inference does.
+  { git = "https://github.com/pytorch/vision", tag = "v0.29.1", marker = "platform_machine == 's390x'" },
+  { index = "pytorch-cpu", marker = "platform_machine != 's390x'" },
+]
 torchcodec = [{ index = "pytorch-cpu" }]
+sglang = [
+  # PyPI has only x86_64/aarch64 wheels for 0.5.23 and no sdist. Same commit as
+  # compatibility.toml's sglang_revision; other platforms keep the PyPI wheel.
+  { git = "https://github.com/sgl-project/sglang", rev = "297e54fd105e974cdf401e5b4d20253a22c16f90", subdirectory = "python", marker = "platform_machine == 's390x'" },
+]
+sglang-spyre-triton-stub = { workspace = true }
+
+[tool.uv.workspace]
+members = ["shims/triton_stub"]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
+
+# Vendored static metadata for the source-built (s390x) torchvision, copied
+# from torchvision 0.29.1 on PyPI (same block as spyre-inference).
+[[tool.uv.dependency-metadata]]
+name = "torchvision"
+version = "0.29.1"
+requires-python = ">=3.10,!=3.14.1"
+requires-dist = [
+    "numpy",
+    "torch==2.14.1",
+    "pillow!=8.3.*,>=5.3.0",
+    "gdown>=4.7.3; extra == 'gdown'",
+    "scipy; extra == 'scipy'",
+]
+provides-extras = ["gdown", "scipy"]
 
 # spyre-rpms.lock is spyre-inference's generated lock for this bundle, copied
 # unchanged from the pinned spyre-inference revision in compatibility.toml.

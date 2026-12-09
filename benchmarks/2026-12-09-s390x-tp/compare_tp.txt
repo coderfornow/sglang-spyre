@@ -1,0 +1,13 @@
+chat fact tp2==tp1 True tp4==tp1 True
+chat arith tp2==tp1 True tp4==tp1 True
+chat code tp2==tp1 True tp4==tp1 True
+chat explain tp2==tp1 True tp4==tp1 True
+chat summarize tp2==tp1 True tp4==tp1 True
+mmlu abstract_algebra tp2==tp1 False tp4==tp1 True
+mmlu anatomy tp2==tp1 True tp4==tp1 True
+mmlu high_school_physics tp2==tp1 True tp4==tp1 True
+mmlu professional_medicine tp2==tp1 True tp4==tp1 True
+mmlu world_religions tp2==tp1 True tp4==tp1 True
+tp1 startup_s 111 | first_generate32_s 10.162 | generate32_s 3.978 | gen1_s 0.256 | gen1_s 0.251 | gen1_s 0.255 | gen64_s 8.331 | gen64_s 8.339 | gen64_s 8.342 | ttft_med_s 0.255 | itl_ms 128.3 | 
+tp2 startup_s 121 | first_generate32_s 7.059 | generate32_s 2.687 | gen1_s 0.298 | gen1_s 0.298 | gen1_s 0.295 | gen64_s 5.35 | gen64_s 5.305 | gen64_s 5.354 | ttft_med_s 0.298 | itl_ms 80.2 | 
+tp4 startup_s 121 | first_generate32_s 6.809 | generate32_s 2.16 | gen1_s 0.286 | gen1_s 0.287 | gen1_s 0.291 | gen64_s 4.288 | gen64_s 4.231 | gen64_s 4.416 | ttft_med_s 0.287 | itl_ms 63.5 | 

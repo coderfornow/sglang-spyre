@@ -1,0 +1,11 @@
+startup_s 121
+first_generate32_s 7.059
+generate32_s 2.687
+gen1_s 0.298
+gen1_s 0.298
+gen1_s 0.295
+gen64_s 5.35
+gen64_s 5.305
+gen64_s 5.354
+ttft_med_s 0.298
+itl_ms 80.2

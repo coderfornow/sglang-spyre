@@ -1,5 +1,46 @@
 # Spyre parity benchmark
 
+## Tensor parallel on IBM Z: TP1, TP2, TP4 (2026-12-09)
+
+Raw files: [`benchmarks/2026-12-09-s390x-tp/`](benchmarks/2026-12-09-s390x-tp/)
+(`compare_tp.txt`, per-TP `TIMINGS`, `mmlu_generate.json`, and the TP1 `MANIFEST`).
+
+**Setup**
+- ocpai4 (s390x), 4 Spyre VFs (`FLEX_DEVICE=VF`), container `ts-test`.
+- Commit 132237a: SGLang 0.5.23, spyre-inference `a0ef6c76`, torch-spyre
+  `af3ec04a`, RPMs `main_snap_2026_12_08_04` (spyre-comms build 286).
+- `ibm-granite/granite-3.3-8b-instruct`, float16, `--max-running-requests 1`.
+- `SPYRE_COMMS_HDMA_VF_MAX_MESSAGES=4096` (needed at TP2 on VFs, see
+  [the issue note](docs/issues/tp-gt1-spyre-all-reduce.md#follow-up-hmlt-overflow-at-tp2-on-vfs-2026-12-09)).
+- The box is shared; two other containers were running, so absolute times
+  carry some noise.
+
+**Correctness**
+- Five chat probes (greedy): output text identical at TP1, TP2 and TP4.
+- Five MMLU items (same items and prompt as the 2026-11-01 benchmark, served
+  through `/generate`, greedy, 16 tokens): TP1 and TP4 give the same letters
+  as x86 SGLang on all five. TP2 differs on one item, `abstract_algebra`
+  (B instead of D; B is the gold answer). This is consistent with fp16
+  reduction-order differences flipping a near tie; the chat outputs at TP2 are
+  unchanged.
+
+**Latency** (batch size 1, median of three; TTFT is a 1-token request, ITL is
+(64-token latency − TTFT) / 63)
+
+| | TP1 | TP2 | TP4 |
+|---|---|---|---|
+| Server startup (s) | 111 | 121 | 121 |
+| TTFT (s) | 0.255 | 0.298 | 0.287 |
+| ITL (ms) | 128.3 | 80.2 | 63.5 |
+
+Decode is 1.6x faster at TP2 and 2.0x faster at TP4 than at TP1. TTFT for
+this short prompt is 12–17% higher at TP>1, where the all-reduce cost is not
+yet offset by the smaller per-rank matmuls.
+
+**Limits:** TP4 at 32768 context, 32 sequences, pool 131072 passed the long,
+batch and pool checks (`10_limits.sh 4 32768 32 131072 LBP`), with all 32
+requests running concurrently.
+
 ## SGLang vs vLLM on five MMLU items (2026-11-01)
 
 The machine-readable record is
