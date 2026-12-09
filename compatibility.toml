@@ -1,20 +1,19 @@
 # Reproducible compatibility baseline used by CI and hardware benchmarks.
 #
-# spyre-inference main at 0ccdbf6 (2026-10-30, #1395) and the pins its
+# spyre-inference main at a0ef6c76 (2026-12-09, #1873) and the pins its
 # pyproject.toml / uv.lock resolve to.
-spyre_inference_revision = "0ccdbf6ac2da7faacf98db93464b274fb8f40126"
-torch_spyre_revision = "64870622fc39cda7e344a271decb901e7088c6c6"
+spyre_inference_revision = "a0ef6c76f43e1b03d9b67fba45129f6efc08c385"
+torch_spyre_revision = "af3ec04ab8811aeac538ad0b448ebda8bfc368e6"
 # The vLLM spyre-inference runs against; the parity benchmark's reference leg.
-vllm_version = "0.32.0"
-vllm_revision = "5df63a7203cdb9328d824a27b682e77c7b9928be"
-torch_version = "2.13.0"
-# spyre-inference caps transformers <5.17 and locks 5.16.1.
-transformers_version = "5.16.1"
-torchvision_version = "0.28.0"
-# Newest SGLang release that pins torch 2.13.0: 0.5.22 and 0.5.23 require
-# torch 2.14.1 and transformers 5.19.0, and release/v0.5.21 has no commits
-# past the tag.
-sglang_version = "0.5.21"
-sglang_revision = "e00930c5489053f26d86b179cee0d087f846acbb"
+vllm_version = "0.34.0"
+vllm_revision = "62d4bc3c7e33b1b6c906e233e6af2d3506c482ca"
+torch_version = "2.14.1"
+# spyre-inference locks transformers 5.22.2 without a cap; SGLang 0.5.23 pins
+# 5.19.0 exactly, and that is what this backend installs.
+transformers_version = "5.19.0"
+torchvision_version = "0.29.1"
+# Newest 0.5.x SGLang release; pins torch 2.14.1 like spyre-inference.
+sglang_version = "0.5.23"
+sglang_revision = "297e54fd105e974cdf401e5b4d20253a22c16f90"
 # Spyre system RPM bundle; spyre-rpms.lock carries the per-package builds.
-spyre_rpm_bundle = "main_nightly_2026_10_27"
+spyre_rpm_bundle = "main_snap_2026_12_08_04"

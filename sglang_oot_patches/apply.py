@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Apply the SGLang 0.5.21 compatibility patches needed by the Spyre backend.
+"""Apply the SGLang 0.5.23 compatibility patches needed by the Spyre backend.
 
-SGLang 0.5.21 already handles OOT device admission, CPU-safe host-cache
+SGLang 0.5.23 already handles OOT device admission, CPU-safe host-cache
 imports, native RoPE fallback, a lazy ``decode_jpeg`` import and an idempotent
-``qwen3_asr`` config registration, so the 0.5.18 patches for the last two are
-gone. Its global ``support_triton`` helper still treats unknown attention
-backends as Triton-capable, so exclude the two Spyre backend names, and
-image-processor registration still requires torchvision. Gemma-4's
+``qwen3_asr`` config registration. Its ``support_triton`` helper now reads
+``current_platform.capabilities.supports_triton``, which defaults to False for
+an out-of-tree platform, so the 0.5.21 patch excluding the Spyre backend names
+is gone. Image-processor registration still requires torchvision. Gemma-4's
 server-argument hook accepts only in-tree attention backends, so the Spyre
 backend names are added to its allowlist. Idempotent: an already-patched file
 is skipped.
@@ -42,11 +42,6 @@ def _sglang_srt_dir() -> str:
 
 PATCHES = [
     # (relative path, old, new)
-    (
-        "utils/common.py",
-        'return backend not in ["torch_native", "intel_amx"]',
-        'return backend not in ["torch_native", "intel_amx", "spyre", "spyre_paged"]',
-    ),
     (
         "configs/utils.py",
         """    AutoImageProcessor.register(
@@ -94,7 +89,7 @@ def main() -> int:
             continue
         if old not in src:
             raise RuntimeError(
-                f"{rel}: patch anchor not found; expected sglang==0.5.21"
+                f"{rel}: patch anchor not found; expected sglang==0.5.23"
             )
         with open(path, "w") as f:
             f.write(src.replace(old, new, 1))
