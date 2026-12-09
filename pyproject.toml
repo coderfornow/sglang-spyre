@@ -21,6 +21,9 @@ dependencies = [
     # Same triton-cpu build spyre-inference installs on x86_64.
     "triton==3.8.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "torchvision==0.29.1",
+    # Direct so [tool.uv.sources] can take the +cpu wheel: SGLang imports it at
+    # startup and the PyPI x86_64 wheel is a CUDA build (libcudart.so.13).
+    "torchcodec==0.17.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -39,6 +42,9 @@ Issues = "https://github.com/torch-spyre/sglang-spyre/issues"
 
 [project.entry-points."sglang.srt.platforms"]
 spyre = "sglang_spyre_backend:activate"
+
+[project.entry-points."sglang.srt.plugins"]
+spyre = "sglang_spyre_backend:register_cli_choices"
 
 [tool.setuptools.packages.find]
 include = ["sglang_spyre_backend*", "sglang_oot_patches*"]
@@ -69,6 +75,7 @@ triton = [
   { url = "https://github.com/triton-lang/triton-cpu/releases/download/v3.8.0/triton-3.8.0+cpu-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", marker = "python_version >= '3.12'" },
 ]
 torchvision = [{ index = "pytorch-cpu" }]
+torchcodec = [{ index = "pytorch-cpu" }]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

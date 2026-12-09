@@ -9,7 +9,7 @@ The device kernels are ported verbatim in :mod:`sglang_spyre_backend.ops` and
 driven by :mod:`sglang_spyre_backend.spyre_attention`; this module only turns
 SGLang's ``ForwardBatch`` into the four tensors spyre-inference's builder reads
 (query start offsets, sequence lengths, the page table and the slot mapping).
-Baseline: spyre-inference 0ccdbf6 (2026-10-30).
+Baseline: spyre-inference a0ef6c76 (2026-12-09).
 
 Layers are grouped as spyre-inference groups them (#874, #960, #1317): one
 metadata builder per distinct (sliding window, KV heads, head size, query
@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING
 import torch
 from sglang.srt.layers.attention.base_attn_backend import AttentionBackend
 
-from sglang_spyre_backend import envs
 from sglang_spyre_backend.custom_ops.utils import convert
 from sglang_spyre_backend.spyre_attention import (
     GroupSpec,
@@ -55,7 +54,6 @@ class _BucketerConfig:
     max_model_len: int
     max_num_batched_tokens: int
     max_num_seqs: int
-    min_num_kv_heads: int
 
 
 def _ceil_to(value: int, alignment: int) -> int:
@@ -65,7 +63,8 @@ def _ceil_to(value: int, alignment: int) -> int:
 class SpyreAttentionBackend(AttentionBackend):
     """spyre-inference head-major paged attention behind SGLang's backend API.
 
-    Decoder self-attention, TP=1. Batches of several sequences are accepted by the
+    Decoder self-attention; at TP>1 each rank holds its own heads (SGLang's
+    per-rank ``tp_*_head_num``) and its own KV pool. Batches of several sequences are accepted by the
     builder and the batched decode kernel, as in spyre-inference; the engine
     defaults keep ``max_running_requests=1`` for the validated configuration.
     """
@@ -74,11 +73,6 @@ class SpyreAttentionBackend(AttentionBackend):
 
     def __init__(self, model_runner):
         super().__init__()
-        if envs.SPYRE_ATTN_KV_LAYOUT != "head_major":
-            raise NotImplementedError(
-                "The SGLang Spyre backend ports only the head-major KV layout, "
-                "spyre-inference's default; unset SPYRE_ATTN_KV_LAYOUT."
-            )
         self.model_runner = model_runner
         self.device = torch.device("spyre")
         self.model_dtype = torch.float16
@@ -189,9 +183,9 @@ class SpyreAttentionBackend(AttentionBackend):
                     max_model_len=self._max_model_len,
                     max_num_batched_tokens=self.max_num_batched_tokens,
                     max_num_seqs=self.max_num_seqs,
-                    min_num_kv_heads=spec.num_kv_heads,
                 ),
                 self.model_dtype,
+                kv_pages=self.num_pages,
             )
         self._layer_groups[layer.layer_id] = spec
         return spec
@@ -225,8 +219,6 @@ class SpyreAttentionBackend(AttentionBackend):
 
     def _maybe_record(self, layer, impl: SpyreHeadMajorAttention, spec: GroupSpec) -> None:
         """Record every attention variant of a group once, at its first layer (#707, #1381)."""
-        if not envs.SPYRE_ATTN_RECORD:
-            return
         key = (spec, impl.graph_key())
         if key in self._recorded:
             return

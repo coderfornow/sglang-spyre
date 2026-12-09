@@ -1,4 +1,4 @@
-"""Card-free checks for the SGLang 0.5.21 glue around the ported Spyre code.
+"""Card-free checks for the SGLang 0.5.23 glue around the ported Spyre code.
 
 Requires SGLang importable; skips cleanly otherwise, like test_reuse_structure.py.
 """
@@ -89,6 +89,8 @@ def test_spyre_ops_register_on_sglang_fused_op_classes():
     table = BaseFusedOp._oot_forward_registry[SPYRE_KEY]
     for cls in (RMSNorm, Gemma4RMSNorm, Gemma4RotaryEmbedding):
         assert cls in table
+        # Dynamo rebuilds the cached bound forward as getattr(op, fn.__name__).
+        assert getattr(cls, table[cls].__name__) is table[cls]
 
 
 def test_rmsnorm_spyre_body_matches_sglang_native():

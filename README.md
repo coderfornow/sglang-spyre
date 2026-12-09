@@ -18,18 +18,21 @@ The exact machine-readable baseline is in [`compatibility.toml`](compatibility.t
 
 | Component | Pin |
 |---|---|
-| spyre-inference source | `0ccdbf6ac2da7faacf98db93464b274fb8f40126` (main, 2026-10-30) |
-| torch-spyre | `64870622fc39cda7e344a271decb901e7088c6c6` |
-| vLLM (spyre-inference's reference leg) | `0.32.0` (`5df63a7203cdb9328d824a27b682e77c7b9928be`) |
-| PyTorch | `2.13.0` |
-| Transformers | `5.16.1` |
-| SGLang | `0.5.21` (`e00930c5489053f26d86b179cee0d087f846acbb`) |
-| Spyre system RPMs | bundle `main_nightly_2026_10_27`, [`spyre-rpms.lock`](spyre-rpms.lock) |
+| spyre-inference source | `a0ef6c76f43e1b03d9b67fba45129f6efc08c385` (main, 2026-12-09) |
+| torch-spyre | `af3ec04ab8811aeac538ad0b448ebda8bfc368e6` |
+| vLLM (spyre-inference's reference leg) | `0.34.0` (`62d4bc3c7e33b1b6c906e233e6af2d3506c482ca`) |
+| PyTorch | `2.14.1` |
+| Transformers | `5.19.0` |
+| SGLang | `0.5.23` (`297e54fd105e974cdf401e5b4d20253a22c16f90`) |
+| Spyre system RPMs | bundle `main_snap_2026_12_08_04`, [`spyre-rpms.lock`](spyre-rpms.lock) |
 
-These pins match spyre-inference's dependency set. SGLang 0.5.21 is the newest
-release that fits it: 0.5.22 and 0.5.23 require torch 2.14.1 and
-transformers 5.19.0, outside spyre-inference's `torch==2.13.0` and
-`transformers<5.17` pins. `spyre-rpms.lock` is spyre-inference's generated
+These pins match spyre-inference's dependency set, except Transformers:
+spyre-inference locks 5.22.2 without a cap, and SGLang 0.5.23 pins 5.19.0
+exactly. SGLang 0.5.23 is the newest 0.5.x release and pins torch 2.14.1, as
+spyre-inference does. The Spyre RPMs must be on the runtime library path when
+building and serving (on the dev pods, `source ~/spyre-libs/env.sh`); the dev
+image's `/opt` RPMs are older and torch-spyre fails to build against them.
+`spyre-rpms.lock` is spyre-inference's generated
 lock for the same bundle and passes its `scripts/lock_spyre_rpms.py --verify`.
 
 ## Supported models
@@ -56,18 +59,19 @@ only where vLLM types are involved.
 
 - **Attention** (`sglang_spyre_backend/ops/`, unchanged copies of
   `spyre_inference/v1/attention/ops/`): the head-major paged KV cache, the
-  `for_each_tile` page walks, the per-sequence prefill and LX-resident decode
-  kernels, and the batched decode kernel that a single decoding sequence now
-  takes. `spyre_attention.py` ports the metadata builder (causal and padding
-  masks, sliding-window block skipping with per-bucket padding, logit
-  soft-capping, page-index and query-row tables, batched-decode metadata) and
-  the warmup recorder; `spyre_attn_bucketer.py` is the KV/query/batch bucketer.
+  `for_each_tile` prefill page walk with page grouping, and the batched decode
+  kernel that every decode step takes, including the shared-slot form.
+  `spyre_attention.py` ports the metadata builder (causal and padding masks,
+  sliding-window page ranges, logit soft-capping, dynamic page and chunk
+  counts, shared-slot and grouped batched-decode metadata) and the warmup
+  recorder; `spyre_attn_bucketer.py` is the query/batch/chunk bucketer.
   `attention.py` turns SGLang's `ForwardBatch` into the builder's input and
   keeps one builder per layer group (sliding window, KV heads, head size).
 - **MoE** (`moe.py`, from `spyre_inference/moe.py`): the gathered and
-  persistent expert kernels, fp32 routing reductions, one shared expert-weight
-  copy for both, and the token-count switch between them. `models.py` ports the
-  Gemma-4 recipe and its startup repairs.
+  persistent expert kernels (with the optional grouped expert loop and expert
+  biases), fp32 routing reductions, one shared expert-weight copy for both, the
+  token-count switch between them, and threaded weight preparation at load.
+  `models.py` ports the Gemma-4 recipe and its startup repairs.
 - **Compile and startup** (`model_wrapper.py`): per-block compile with one graph
   shared by identical blocks (attention and MoE stay opaque ops, named by a
   hoisted `LayerName` as vLLM does), body token buckets, and attention graph
@@ -144,19 +148,12 @@ Spyre while SGLang keeps host-side scheduling tensors on CPU.
 
 ## Verification and benchmark
 
-CPU tests (no card; two upstream kernel test files are ported unchanged):
+CPU tests (no card; upstream's bucketer unit tests are ported, and the ones that
+set torch-spyre limits need torch-spyre installed):
 
 ```bash
-pytest -q tests/test_tile_loop.py tests/test_batched_decode_head_major.py \
-  tests/test_spyre_attention_builder.py tests/test_moe_routing.py \
-  tests/test_platform_ports.py tests/test_reuse_structure.py
-```
-
-On a Spyre pod with spyre-inference installed, the A/B test compares the
-vendored decode kernel with spyre-inference's own on identical inputs:
-
-```bash
-python tests/spyre_kernel_ab.py
+pytest -q tests/test_spyre_attn_bucketer.py tests/test_spyre_attention_builder.py \
+  tests/test_moe_routing.py tests/test_platform_ports.py tests/test_reuse_structure.py
 ```
 
 The SGLang-vs-vLLM comparison runs each framework in its own environment and

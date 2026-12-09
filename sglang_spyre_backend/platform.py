@@ -1,5 +1,8 @@
 """SpyreSRTPlatform — SGLang SRT backend for IBM Spyre AIU."""
 
+import contextlib
+import os
+
 from sglang.srt.platforms.interface import SRTPlatform
 
 from sglang_spyre_backend.device import SpyreDeviceMixin
@@ -12,7 +15,7 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
     - No CUDA graph capture/replay
     - FP16 compute, matching the current spyre-inference compatibility contract
     - KV cache lives on Spyre in a dense slot-major layout and uses indirect access
-    - TP=1 only (TP>1 requires spyreccl all_reduce, not yet stable)
+    - TP>1: one scheduler process per card, spyreccl collectives (distributed.py)
     - Static shapes only (Spyre Inductor cannot handle SymInt)
     """
 
@@ -29,6 +32,11 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
         # Match spyre-inference: float16 is the supported model/cache dtype.
         if getattr(server_args, "dtype", "auto") == "auto":
             server_args.dtype = "float16"
+
+        # The attention builder counts decodes as the batch's leading one-token
+        # sequences (vLLM orders decodes first); a mixed chunk puts them last.
+        if getattr(server_args, "enable_mixed_chunk", False):
+            server_args.enable_mixed_chunk = False
 
         # The synchronized paged backend is the production-comparable path.
         if getattr(server_args, "attention_backend", None) is None:
@@ -57,16 +65,57 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
         if getattr(server_args, "watchdog_timeout", 300) < 3600:
             server_args.watchdog_timeout = 3600
 
-        # TP=1 only
-        if getattr(server_args, "tp_size", 1) > 1:
-            raise ValueError(
-                "SpyreSRTPlatform: tensor parallelism > 1 is not yet supported. "
-                "Set --tp-size 1."
-            )
+        # Tensor parallelism only, as in spyre-inference (platform.py rejects
+        # PP>1 and DP>1, and bfloat16 at TP>1).
+        if getattr(server_args, "pp_size", 1) > 1 or getattr(server_args, "dp_size", 1) > 1:
+            raise ValueError("SpyreSRTPlatform: only tensor parallelism is supported.")
+        tp_size = getattr(server_args, "tp_size", 1)
+        self._spyre_tp_size = tp_size
+        if tp_size > 1:
+            if str(getattr(server_args, "dtype", "")) in ("bfloat16", "torch.bfloat16"):
+                raise ValueError(
+                    "SpyreSRTPlatform: bfloat16 is not supported with tensor "
+                    "parallelism; use --dtype float16."
+                )
+            # One scheduler process per card. spyreccl reads the rank variables
+            # when libspyre_comms is loaded, at the first import in the
+            # scheduler process, before its tp_rank is known. So the parent sets
+            # them around each scheduler's start in reindex_device_id(), which
+            # SGLang calls only with this flag set.
+            os.environ["SGLANG_ONE_VISIBLE_DEVICE_PER_PROCESS"] = "1"
+
+            from sglang_spyre_backend.threading_config import configure_threading
+
+            configure_threading(worker_count=tp_size)
+            _default_thread_bind(tp_size)
 
     # ------------------------------------------------------------------
     # Subsystem factory methods
     # ------------------------------------------------------------------
+
+    @contextlib.contextmanager
+    def reindex_device_id(self, device_id: int):
+        """Give the scheduler process about to start its spyreccl rank.
+
+        The child inherits os.environ at start(); the parent's values are
+        restored afterwards. The card index stays device_id: every rank sees
+        all attached cards, as under torchrun in spyre-inference.
+        """
+        world = str(getattr(self, "_spyre_tp_size", 1))
+        keys = ("RANK", "LOCAL_RANK", "WORLD_SIZE", "LOCAL_WORLD_SIZE")
+        saved = {k: os.environ.get(k) for k in keys}
+        os.environ.update(
+            RANK=str(device_id), LOCAL_RANK=str(device_id),
+            WORLD_SIZE=world, LOCAL_WORLD_SIZE=world,
+        )
+        try:
+            yield device_id
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def get_default_attention_backend(self) -> str:
         return "spyre_paged"
@@ -82,22 +131,14 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
             "core uses graph_runner=None and never requests a graph runner class."
         )
 
-    def get_mha_kv_pool_cls(self) -> type:
-        from sglang_spyre_backend.memory_pool import SpyreMHATokenToKVPool
+    def get_kv_pool_cls(self, *, kind) -> type | None:
+        # Only MHA has a Spyre pool. MLA (DeepSeek) and DSA (DeepSeek V3.2) are
+        # not supported; None keeps SGLang's in-tree class for them.
+        if kind == "mha":
+            from sglang_spyre_backend.memory_pool import SpyreMHATokenToKVPool
 
-        return SpyreMHATokenToKVPool
-
-    def get_mla_kv_pool_cls(self) -> type:
-        # MLA (DeepSeek) not yet supported on Spyre; fall back to MHA
-        from sglang_spyre_backend.memory_pool import SpyreMHATokenToKVPool
-
-        return SpyreMHATokenToKVPool
-
-    def get_dsa_kv_pool_cls(self) -> type:
-        # DSA (DeepSeek V3.2) not yet supported
-        from sglang_spyre_backend.memory_pool import SpyreMHATokenToKVPool
-
-        return SpyreMHATokenToKVPool
+            return SpyreMHATokenToKVPool
+        return None
 
     def get_paged_allocator_cls(self) -> type:
         # SGLang's PagedTokenToKVPoolAllocator.alloc_extend/alloc_decode dispatch
@@ -201,7 +242,7 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
 
         # 3. pin device + ensure the device-module stubs are present
         if hasattr(torch, "spyre"):
-            torch.spyre.set_device(0)
+            torch.spyre.set_device(int(os.environ.get("LOCAL_RANK", "0")))
             from sglang_spyre_backend import _install_device_module_stubs
 
             _install_device_module_stubs(torch.spyre)
@@ -217,6 +258,18 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
                 _ = torch.zeros(1, device="spyre")
             except Exception:
                 pass
+
+        # 3b. TP>1: activate() hooked the collectives onto parallel_state's
+        #     import, before the scheduler built its groups. Fail here rather
+        #     than at the first forward if that hook did not fire.
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+            from sglang_spyre_backend import distributed
+
+            if not distributed._INSTALLED:
+                raise RuntimeError(
+                    "Spyre TP collectives were not installed before the process "
+                    "groups were built; see sglang_spyre_backend/distributed.py"
+                )
 
         # 4. Register the attention backends + on-device ops NOW (safe here:
         #    init_backend runs after sglang.srt is fully imported, unlike
@@ -268,3 +321,33 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
 
     def get_dispatch_key_name(self) -> str:
         return "spyre"
+
+
+def _default_thread_bind(tp_size: int) -> None:
+    """Split this process's CPUs evenly across the TP ranks.
+
+    SGLang's ``--device cpu`` path needs a NUMA node per rank unless
+    SGLANG_CPU_OMP_THREADS_BIND is set (s390x LPARs expose a single node). An
+    explicit setting wins. With it set SGLang cannot size host memory per rank,
+    so pass --max-total-tokens.
+    """
+    if os.environ.get("SGLANG_CPU_OMP_THREADS_BIND"):
+        return
+    from sglang.srt.utils.common import get_cpu_ids_by_node
+
+    if tp_size <= len(get_cpu_ids_by_node()):
+        return  # SGLang binds one NUMA node per rank
+    cpus = sorted(os.sched_getaffinity(0))
+    per = len(cpus) // tp_size
+    if per == 0:
+        return
+    groups = []
+    for r in range(tp_size):
+        chunk = cpus[r * per : (r + 1) * per]
+        runs, start = [], chunk[0]
+        for a, b in zip(chunk, chunk[1:] + [None]):
+            if b != a + 1:
+                runs.append(f"{start}-{a}" if a != start else str(a))
+                start = b
+        groups.append(",".join(runs))
+    os.environ["SGLANG_CPU_OMP_THREADS_BIND"] = "|".join(groups)
