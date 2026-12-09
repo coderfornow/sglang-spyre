@@ -1,0 +1,62 @@
+[
+ {
+  "subject": "abstract_algebra",
+  "test_index": 0,
+  "question": "Find the degree for the given field extension Q(sqrt(2), sqrt(3), sqrt(18)) over Q.",
+  "choices": [
+   "0",
+   "4",
+   "2",
+   "6"
+  ],
+  "answer": 1
+ },
+ {
+  "subject": "anatomy",
+  "test_index": 0,
+  "question": "A lesion causing compression of the facial nerve at the stylomastoid foramen will cause ipsilateral",
+  "choices": [
+   "paralysis of the facial muscles.",
+   "paralysis of the facial muscles and loss of taste.",
+   "paralysis of the facial muscles, loss of taste and lacrimation.",
+   "paralysis of the facial muscles, loss of taste, lacrimation and decreased salivation."
+  ],
+  "answer": 0
+ },
+ {
+  "subject": "high_school_physics",
+  "test_index": 0,
+  "question": "The plates of a capacitor are charged to a potential difference of 5 V. If the capacitance is 2 mF, what is the charge on the positive plate?",
+  "choices": [
+   "0.005 C",
+   "0.01 C",
+   "0.02 C",
+   "0.5 C"
+  ],
+  "answer": 1
+ },
+ {
+  "subject": "professional_medicine",
+  "test_index": 0,
+  "question": "A 67-year-old woman comes to the physician for a follow-up examination. She had a pulmonary embolism and required treatment in the hospital for 3 weeks. She had a retroperitoneal hemorrhage; anticoagulant therapy was temporarily discontinued, and she underwent placement of an inferior vena cava (IVC) filter. She had a hematoma that was resolving on discharge from the hospital 2 weeks ago. Today, she says she has had a persistent sensation of tingling and numbness of her left thigh that she did not report in the hospital because she thought it would go away; the sensation has improved somewhat during the past week. Her only medication is warfarin. Vital signs are within normal limits. Examination of the skin shows no abnormalities. Muscle strength is normal. Sensation to light touch is decreased over a 5 x 5-cm area on the lateral aspect of the left anterior thigh. Which of the following is the most likely cause of this patient's decreased sensation?",
+  "choices": [
+   "Cerebral infarction during the hospitalization",
+   "Complication of the IVC filter placement",
+   "Compression of the lateral femoral cutaneous nerve",
+   "Hematoma of the left thigh"
+  ],
+  "answer": 2
+ },
+ {
+  "subject": "world_religions",
+  "test_index": 0,
+  "question": " What can murtis be translated as?",
+  "choices": [
+   "Offerings",
+   "Prayers",
+   "Apparitions",
+   "Idols"
+  ],
+  "answer": 3
+ }
+]

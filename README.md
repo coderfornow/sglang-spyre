@@ -138,6 +138,8 @@ command on Z, with these differences:
   processes inherit it. TP4 and physical functions don't need it
   ([docs/issues/tp-gt1-spyre-all-reduce.md](docs/issues/tp-gt1-spyre-all-reduce.md)).
 
+The scripts used for the IBM Z validation are in [`s390x/`](s390x/README.md).
+
 ## Run
 
 ```python
