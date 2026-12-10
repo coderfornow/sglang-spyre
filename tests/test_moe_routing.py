@@ -62,10 +62,22 @@ def test_folding_expert_scale_into_down_weight_equals_scaled_routing():
         return torch.einsum("tei,ehi->teh", act, down_w)
 
     weights, ids = moe._routing_weights(logits, top_k, "full_softmax", torch.float32)
-    folded = expert_outputs(_fold_gemma4_expert_scale(down, scale))
+    # The down stack streams to the card in chunks of experts (spyre-inference #1609),
+    # each folded with its own slice of the scale.
+    chunks = (slice(0, 3), slice(3, experts))
+    folded_down = torch.cat([_fold_gemma4_expert_scale(down[s], s, scale=scale) for s in chunks])
+    folded = expert_outputs(folded_down)
     got = (weights.unsqueeze(-1) * folded.gather(1, ids.unsqueeze(-1).expand(-1, -1, hidden))).sum(1)
     expected = _gemma4_reference(logits, top_k, scale, expert_outputs(down))
     torch.testing.assert_close(got, expected, atol=1e-4, rtol=1e-4)
+
+
+def test_expert_group_applies_only_inside_its_token_range():
+    recipe = moe.SpyreMoERecipe(
+        "gelu_tanh", "full_softmax", expert_group=4, expert_group_tokens=(128, 512)
+    )
+    assert [recipe.experts_per_trip(t) for t in (64, 128, 512, 1024)] == [1, 4, 4, 1]
+    assert moe.SpyreMoERecipe("gelu_tanh", "full_softmax").experts_per_trip(256) == 1
 
 
 @pytest.mark.parametrize("hidden,top_k,stick,cores", [(2816, 8, 64, 32), (4096, 8, 64, 32)])

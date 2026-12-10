@@ -15,25 +15,33 @@
 """Spyre routed-expert dispatch for SGLang's ``FusedMoE``.
 
 The kernels, routing and weight preparation are ported verbatim from
-``spyre_inference/moe.py`` at ``0ccdbf6ac2da7faacf98db93464b274fb8f40126``:
-the gathered single-token kernel (#802, #1304), the persistent all-expert
-``for_each_tile`` loop (#1058, #1332), fp32 routing reductions (#877), the
-one shared weight copy for both paths (#1145, #1120) and the gathered/all-expert
-switch at ``SPYRE_MOE_GATHERED_MAX_TOKENS`` (#1212, #975). Only the framework
-glue differs: a model opts a ``FusedMoE`` in with ``configure_spyre_moe_layer``,
-``prepare_moe_layer`` replaces its ``w13_weight``/``w2_weight`` after loading,
-and ``spyre_moe_forward`` runs the experts from raw router logits.
+``spyre_inference/moe.py`` at ``a0ef6c76``: the gathered single-token kernel
+(#802, #1304), the persistent all-expert ``for_each_tile`` loop (#1058, #1332)
+and its optional grouped form (#1630), fp32 routing reductions (#877), the one
+shared weight copy for both paths (#1145, #1120), the gathered/all-expert switch
+at ``SPYRE_MOE_GATHERED_MAX_TOKENS`` (#1212, #975), expert biases and gpt-oss's
+``swigluoai`` activation, chunked weight streaming and threaded preparation
+(#1609), and the torch-spyre layout API (#1555). Only the framework glue
+differs: a model opts a ``FusedMoE`` in with ``configure_spyre_moe_layer``,
+``prepare_moe_layer`` replaces its ``w13_weight``/``w2_weight`` after loading
+(on a thread inside ``prepare_moe_layers_on_threads``), and
+``spyre_moe_forward`` runs the experts from raw router logits.
 
-SGLang runs the decoder body eagerly at the model level, so the dispatch takes
-upstream's opaque-op branch (``apply_monolithic`` outside a traced block):
-each region is its own compiled graph.
+SGLang runs the decoder body eagerly at the model level, so the dispatch
+normally takes upstream's opaque-op branch (``apply_monolithic`` outside a
+traced block): each region is its own compiled graph. The traced branch, and
+with it the grouped expert loop, runs only when a caller compiles the MoE into
+a larger graph.
 """
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Callable
-from dataclasses import dataclass
+import contextvars
+import threading
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from functools import cache
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -41,11 +49,15 @@ import torch
 import torch.nn.functional as F
 
 from sglang_spyre_backend import envs
+from sglang_spyre_backend.spyre_attn_bucketer import init_logger
 
 if TYPE_CHECKING:
     from torch_spyre._C import SpyreTensorLayout
 
-logger = logging.getLogger(__name__)
+    # Upstream types these as vLLM's RoutedExperts; here they are SGLang FusedMoE layers.
+    RoutedExperts = Any
+
+logger = init_logger(__name__)
 
 _MOE_COMPILER_CONFIG = {"frontend_pool_allocation": True}
 _PERSISTENT_COMPILER_CONFIG = {"allow_all_ops_in_lx_planning": True}
@@ -105,9 +117,47 @@ class SpyreMoERecipe:
     layout without selecting top-k a second time.
     """
 
-    activation: Literal["gelu_tanh", "silu"]
+    activation: Literal["gelu_tanh", "silu", "swigluoai"]
     routing: Literal["full_softmax", "topk_softmax"]
-    prepare_down_weight: Callable[[torch.Tensor], torch.Tensor] | None = None
+    # Called per chunk of experts while the down stack streams to the card: ``stack`` is
+    # ``w2[experts]``, so the whole transformed stack is never built on the host.
+    prepare_down_weight: Callable[[torch.Tensor, slice], torch.Tensor] | None = None
+    # G experts per trip of the traced all-expert loop for stick-aligned batches of
+    # ``expert_group_tokens`` = (fewest, most) tokens; other batches run one. Where grouping
+    # pays depends on the model's expert shapes, so a recipe that sets G > 1 sets the range.
+    expert_group: int = 1
+    expert_group_tokens: tuple[int, int] | None = None
+
+    def experts_per_trip(self, tokens: int) -> int:
+        """Experts per trip of the traced all-expert loop for a batch of ``tokens``."""
+        if self.expert_group == 1 or self.expert_group_tokens is None:
+            return 1
+        fewest, most = self.expert_group_tokens
+        return self.expert_group if fewest <= tokens <= most else 1
+
+
+# vLLM's swigluoai_and_mul constants. Its MoEActivation.SWIGLUOAI also defines the w13 layout:
+# gate and up rows interleaved, [gate0, up0, gate1, ...], as in gpt-oss checkpoints.
+_SWIGLUOAI_LIMIT, _SWIGLUOAI_ALPHA = 7.0, 1.702
+
+
+def deinterleave_gate_up(weight: torch.Tensor) -> torch.Tensor:
+    """``[E, 2M, ...]`` with gate on even rows, up on odd, as ``[gate | up]`` halves."""
+    return torch.cat([weight[:, 0::2], weight[:, 1::2]], dim=1)
+
+
+@dataclass(frozen=True)
+class _ExpertBiases:
+    """Per-expert bias stacks, ``[E, 1, F]`` so each tiles and gathers like its weight pool.
+
+    ``down_chunks`` is ``down`` split along the hidden axis into the gathered form's
+    ``[E*chunks, 1, hidden/chunks]`` entries; the persistent forms read ``down`` whole.
+    """
+
+    gate: torch.Tensor
+    up: torch.Tensor
+    down: torch.Tensor
+    down_chunks: torch.Tensor
 
 
 @cache
@@ -118,6 +168,90 @@ def _compiler_scopes() -> tuple[Any, Any]:
         spyre_config.patch(_MOE_COMPILER_CONFIG),
         spyre_config.patch(_PERSISTENT_COMPILER_CONFIG),
     )
+
+
+def _expert_group_fits(layer: RoutedExperts, group: int) -> bool:
+    # A traced batch is whole sticks of tokens, which the cores must split evenly.
+    from torch_spyre._C import get_elem_in_stick
+    from torch_spyre._inductor import config as spyre_config
+
+    cores = spyre_config.sencores
+    return (
+        1 <= group <= cores
+        and layer.num_local_experts % group == 0
+        and cores % group == 0
+        and get_elem_in_stick(layer.get_parameter("w13_weight").dtype) % cores == 0
+    )
+
+
+def configure_spyre_moe_layer(
+    layer: torch.nn.Module,
+    recipe: SpyreMoERecipe,
+    *,
+    top_k: int,
+    renormalize: bool = True,
+) -> None:
+    """Opt one SGLang ``FusedMoE`` into Spyre, before weight loading.
+
+    Mirrors upstream's checks for what the kernels implement: unquantized,
+    local experts with normalized top-k routing.
+    """
+    from sglang.srt.layers.quantization.unquant import UnquantizedFusedMoEMethod
+
+    if not isinstance(getattr(layer, "quant_method", None), UnquantizedFusedMoEMethod):
+        raise NotImplementedError("Spyre MoE backend does not support quantized experts.")
+    if getattr(layer, "num_local_experts", None) != getattr(layer, "num_experts", None):
+        raise NotImplementedError("Spyre MoE backend requires local experts (ep_size=1).")
+    if not renormalize:
+        raise NotImplementedError("Spyre MoE backend requires normalized top-k routing weights.")
+    # prepare_down_weight scales the down stack (Gemma folds per_expert_scale there) and
+    # does not see w2_bias, so a biased expert would add an unscaled d_e.
+    if getattr(layer, "with_bias", False) and recipe.prepare_down_weight is not None:
+        raise NotImplementedError(
+            "Spyre MoE backend does not support expert biases together with "
+            "prepare_down_weight; that transform scales the down stack and would "
+            "leave w2_bias unscaled."
+        )
+    if recipe.activation == "swigluoai":
+        # The constants are vLLM's swigluoai_and_mul; SGLang carries gpt-oss's as
+        # gemm1_alpha / gemm1_clamp_limit, and other values would be silently wrong.
+        runner = getattr(layer, "moe_runner_config", None)
+        limit = getattr(runner, "gemm1_clamp_limit", None)
+        alpha = getattr(runner, "gemm1_alpha", None)
+        if (limit is not None and limit != _SWIGLUOAI_LIMIT) or (
+            alpha is not None and alpha != _SWIGLUOAI_ALPHA
+        ):
+            raise NotImplementedError(
+                f"Spyre swigluoai uses limit={_SWIGLUOAI_LIMIT} and alpha={_SWIGLUOAI_ALPHA}; "
+                f"the layer asks for limit={limit}, alpha={alpha}."
+            )
+    if recipe.expert_group != 1:
+        fewest, most = recipe.expert_group_tokens or (0, 0)
+        if recipe.expert_group < 1 or not 1 <= fewest <= most:
+            raise ValueError(
+                f"SpyreMoERecipe.expert_group={recipe.expert_group} needs a group of at least 1 "
+                "and expert_group_tokens=(fewest, most) with 1 <= fewest <= most, got "
+                f"{recipe.expert_group_tokens}."
+            )
+        if _expert_group_fits(layer, recipe.expert_group):
+            logger.info_once(
+                "Spyre MoE: %d experts per trip in the in-graph expert loop for stick-aligned "
+                "batches of %d to %d tokens; other batches keep one expert per trip.",
+                recipe.expert_group,
+                fewest,
+                most,
+            )
+        else:
+            # The core count belongs to the deployment, so the recipe's group yields to it.
+            logger.warning_once(
+                "Spyre MoE: the recipe's %d experts per trip do not fit this layer's experts "
+                "and the cores; running one expert per trip.",
+                recipe.expert_group,
+            )
+            recipe = replace(recipe, expert_group=1)
+    layer.spyre_moe_recipe = recipe
+    layer.spyre_moe_regions = {}
+    layer.top_k = top_k
 
 
 def _topk(values: torch.Tensor, top_k: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -135,7 +269,7 @@ def _route_reduce_dtype(experts: int, dtype: torch.dtype) -> torch.dtype:
     stick = get_elem_in_stick(dtype)
     if experts % stick == 0:
         return torch.float32
-    logger.warning(
+    logger.warning_once(
         "Spyre: reducing the routing softmax over %d experts in %s; an fp32 reduction "
         "requires the expert count to be a multiple of %d.",
         experts,
@@ -168,6 +302,11 @@ def _routing_weights(
 def _activation(x: torch.Tensor, up: torch.Tensor, activation: str) -> torch.Tensor:
     if activation == "gelu_tanh":
         return F.gelu(x, approximate="tanh") * up
+    if activation == "swigluoai":
+        # gpt-oss: (clamp(up, +-limit) + 1) * gate * sigmoid(alpha * gate), gate clamped above.
+        gate = torch.clamp(x, max=_SWIGLUOAI_LIMIT)
+        up = torch.clamp(up, -_SWIGLUOAI_LIMIT, _SWIGLUOAI_LIMIT)
+        return (up + 1) * gate * torch.sigmoid(gate * _SWIGLUOAI_ALPHA)
     return F.silu(x) * up
 
 
@@ -186,6 +325,7 @@ def _moe_gathered(
     *,
     chunk_scale: torch.Tensor,
     chunk_offsets: torch.Tensor,
+    biases: _ExpertBiases | None = None,
 ) -> torch.Tensor:
     tokens, hidden = x.shape
     if hidden % chunks:
@@ -235,10 +375,18 @@ def _moe_gathered(
     if chunks > 1:
         gate_out = gate_out.reshape(rows, chunks, 1, inter).sum(dim=1)
         up_out = up_out.reshape(rows, chunks, 1, inter).sum(dim=1)
+    if biases is not None:
+        # Gathered per expert, read off the same fp32 lanes as the entry index; a gate/up bias
+        # is the expert's whole row, the down bias its chunk of the hidden axis.
+        expert_index = expert_fp32.amax(-1).to(torch.int32)
+        gate_out = gate_out + biases.gate[expert_index]
+        up_out = up_out + biases.up[expert_index]
     activated = _activation(gate_out, up_out, activation)
     act_rep = activated[:, None].expand(rows, chunks, 1, inter).reshape(rows * chunks, 1, inter)
     # Output chunk c of every row is the c-th hidden slice, so the parts reshape in place.
     parts = torch.bmm(act_rep, down[slice_index].reshape(rows * chunks, inter, slice_rows))
+    if biases is not None:
+        parts = parts + biases.down_chunks[slice_index]
     expert_out = parts.reshape(tokens, top_k, hidden)
     return (expert_out * weights[..., None]).sum(dim=1)
 
@@ -300,6 +448,7 @@ def _moe_persistent(
     up: torch.Tensor,
     down: torch.Tensor,
     activation: str,
+    biases: _ExpertBiases | None = None,
 ) -> torch.Tensor:
     # Process routed experts over token tiles using the persistent weight pools.
     from torch_spyre._inductor.propagate_hints import spyre_hint
@@ -308,19 +457,42 @@ def _moe_persistent(
     with spyre_hint(named_dims=["E", "T", "ONE"]):
         route = route.permute(1, 0, 2).contiguous().clone()
 
+    operands, dims = _expert_loop_operands(x, route, gate, up, down, biases)
+
     def expert_body(acc, tiles):
-        x, route_tile, gate_tile, up_tile, down_tile = tiles
-        activated = _activation(torch.matmul(x, gate_tile), torch.matmul(x, up_tile), activation)
-        return acc + (torch.matmul(activated, down_tile) * route_tile).squeeze(0), None
+        x, route_tile, gate_tile, up_tile, down_tile, *bias = tiles
+        expert_out = _expert_tile(x, gate_tile, up_tile, down_tile, bias, activation)
+        return acc + (expert_out * route_tile).squeeze(0), None
 
     result, _ = for_each_tile(
         expert_body,
-        (x, route, gate, up, down),
-        dims=(None, 0, 0, 0, 0),
+        operands,
+        dims=dims,
         tile_size=1,
         init=torch.zeros_like(x),
     )
     return result
+
+
+def _expert_loop_operands(x, route, gate, up, down, biases):
+    """The persistent loops' operands: the bias stacks tile on the expert axis with the pools."""
+    operands: tuple[torch.Tensor, ...] = (x, route, gate, up, down)
+    dims: tuple[int | None, ...] = (None, 0, 0, 0, 0)
+    if biases is not None:
+        operands += (biases.gate, biases.up, biases.down)
+        dims += (0, 0, 0)
+    return operands, dims
+
+
+def _expert_tile(x, gate_tile, up_tile, down_tile, bias, activation):
+    """One expert's output for every token; ``bias`` is the tiled gate/up/down biases or empty."""
+    gate_out = torch.matmul(x, gate_tile)
+    up_out = torch.matmul(x, up_tile)
+    if bias:
+        gate_out = gate_out + bias[0]
+        up_out = up_out + bias[1]
+    out = torch.matmul(_activation(gate_out, up_out, activation), down_tile)
+    return out + bias[2] if bias else out
 
 
 def _moe_persistent_in_graph(
@@ -330,6 +502,8 @@ def _moe_persistent_in_graph(
     up: torch.Tensor,
     down: torch.Tensor,
     activation: str,
+    biases: _ExpertBiases | None = None,
+    group: int = 1,
 ) -> torch.Tensor:
     """``_moe_persistent`` inside a block graph, where nothing names x's token axis."""
     from torch_spyre._inductor.propagate_hints import spyre_hint
@@ -338,10 +512,31 @@ def _moe_persistent_in_graph(
     with spyre_hint(named_dims=["E", "T", "ONE"]):
         route = route.permute(1, 0, 2).contiguous().clone()
 
+    operands, dims = _expert_loop_operands(x, route, gate, up, down, biases)
+
     def expert_body(acc, tiles):
-        x, route_tile, gate_tile, up_tile, down_tile = tiles
-        activated = _activation(torch.matmul(x, gate_tile), torch.matmul(x, up_tile), activation)
-        return acc + torch.matmul(activated, down_tile) * route_tile, None
+        x, route_tile, gate_tile, up_tile, down_tile, *bias = tiles
+        expert_out = _expert_tile(x, gate_tile, up_tile, down_tile, bias, activation)
+        return acc + expert_out * route_tile, None
+
+    if group > 1:
+        from torch_spyre._inductor import config as spyre_config
+
+        cores = spyre_config.sencores
+        # A trip's tiles carry G experts on a leading axis, which the body's ops broadcast
+        # over. One core map {G, T} serves x's per-group copy, the trip and the accumulators;
+        # a broadcast x gives the same values but is slower at 256 rows.
+        with spyre_hint(named_dims=["G", "T", "C"], work_div={"G": group, "T": cores // group}):
+            x_groups = x.expand(group, *x.shape).contiguous()
+            result, _ = for_each_tile(
+                expert_body,
+                (x_groups, *operands[1:]),
+                dims=dims,
+                tile_size=group,
+                init=x.new_zeros(group, *x.shape),
+            )
+        with spyre_hint(named_dims=["T", "C"], work_div={"T": cores}):
+            return result.sum(0)
 
     # Loop-body ops only receive this scope's hints, so T is named here; every body op stays
     # at [1, T, C] (C is M or H) so one name list fits them all.
@@ -349,15 +544,17 @@ def _moe_persistent_in_graph(
     with spyre_hint(named_dims=["ONE", "T", "C"]):
         result, _ = for_each_tile(
             expert_body,
-            (x, route, gate, up, down),
-            dims=(None, 0, 0, 0, 0),
+            operands,
+            dims=dims,
             tile_size=1,
             init=init,
         )
-    return result.squeeze(0)
+    # Sum, not squeeze: an in-graph all_reduce of a view of a for_each_tile result can leave
+    # each rank with its own partial (torch-spyre#6062).
+    return result.sum(dim=0)
 
 
-def _gathered(layer: Any, x: torch.Tensor, router_logits: torch.Tensor) -> torch.Tensor:
+def _gathered(layer: RoutedExperts, x: torch.Tensor, router_logits: torch.Tensor) -> torch.Tensor:
     recipe = layer.spyre_moe_recipe
     chunks = layer.spyre_moe_chunks
     gate, up, down = (
@@ -379,11 +576,12 @@ def _gathered(layer: Any, x: torch.Tensor, router_logits: torch.Tensor) -> torch
         recipe.activation,
         chunk_scale=layer.spyre_moe_chunk_scale,
         chunk_offsets=layer.spyre_moe_chunk_offsets,
+        biases=layer.spyre_moe_biases,
     )
 
 
 def _gathered_tokens(
-    layer: Any, x: torch.Tensor, router_logits: torch.Tensor
+    layer: RoutedExperts, x: torch.Tensor, router_logits: torch.Tensor
 ) -> torch.Tensor:
     # The gathered kernel only lowers at one token. ``dynamic=False`` specializes this loop to
     # the packed bucket, so slicing, expert calls, and assembly stay in one compiled region.
@@ -403,14 +601,22 @@ def _rows_are_stick_addressable(x: torch.Tensor, router_logits: torch.Tensor, st
 
 
 def _topk_probs(router_logits: torch.Tensor, top_k: int) -> torch.Tensor:
-    """Materialize canonical vLLM top-k weights in dense expert order."""
-    topk_weights, topk_ids = _routing_weights(
-        router_logits, top_k, "topk_softmax", router_logits.dtype
+    """Materialize canonical vLLM top-k weights in dense expert order.
+
+    A softmax over the row with the unselected experts at -inf is the softmax over the
+    selected logits. Unlike scattering those weights back, it lowers on Spyre.
+    """
+    _, selected = _topk(router_logits, top_k)
+    masked = torch.ops.spyre.keep_by_index(
+        router_logits,  # ty: ignore[invalid-argument-type]
+        selected,  # ty: ignore[invalid-argument-type]
+        -1,  # ty: ignore[invalid-argument-type]
+        float("-inf"),  # ty: ignore[invalid-argument-type]
     )
-    return torch.zeros_like(router_logits).scatter(-1, topk_ids, topk_weights)
+    return torch.softmax(masked, dim=-1)
 
 
-def _route(layer: Any, probs: torch.Tensor) -> torch.Tensor:
+def _route(layer: RoutedExperts, probs: torch.Tensor) -> torch.Tensor:
     return _moe_persistent_routing(
         probs,
         layer.spyre_moe_route_identity,
@@ -419,13 +625,13 @@ def _route(layer: Any, probs: torch.Tensor) -> torch.Tensor:
     )
 
 
-def _route_selected(layer: Any, topk_probs: torch.Tensor) -> torch.Tensor:
+def _route_selected(layer: RoutedExperts, topk_probs: torch.Tensor) -> torch.Tensor:
     return _moe_persistent_selected_routing(
         topk_probs, layer.spyre_moe_route_identity, layer.spyre_moe_stick
     )
 
 
-def _experts(layer: Any, x: torch.Tensor, route: torch.Tensor) -> torch.Tensor:
+def _experts(layer: RoutedExperts, x: torch.Tensor, route: torch.Tensor) -> torch.Tensor:
     return _moe_persistent(
         x,
         route,
@@ -433,14 +639,19 @@ def _experts(layer: Any, x: torch.Tensor, route: torch.Tensor) -> torch.Tensor:
         layer.spyre_moe_up,
         layer.spyre_moe_down,
         layer.spyre_moe_recipe.activation,
+        layer.spyre_moe_biases,
     )
 
 
-def _region(layer: Any, name: str, fn: Any) -> Any:
+def _region(layer: RoutedExperts, name: str, fn: Any) -> Any:
     region = layer.spyre_moe_regions.get(name)
     if region is None:
         region = torch.compile(fn, backend="inductor", fullgraph=True, dynamic=False)
         layer.spyre_moe_regions[name] = region
+        # Deferred import: spyre_inference.v1.worker imports this module's package.
+        from spyre_inference.v1.worker import compile_guard
+
+        compile_guard.watch(fn, f"MoE region {name!r}")
     return region
 
 
@@ -457,25 +668,68 @@ def _expert_kernel_layout(weight: torch.Tensor) -> SpyreTensorLayout:
     return SpyreTensorLayout(list(weight.shape), list(weight.stride()), weight.dtype, [1, 0, 2])
 
 
-def _to_spyre_expert_weight(
-    weight: torch.Tensor, pad: tuple[int, ...], *, kernel_order: bool = False
-) -> torch.Tensor:
-    """Move an ``[E, C, F]`` expert stack, widened by the ``F.pad`` spec ``pad``, to the device."""
-    from torch_spyre.model_utils import dma_moe_expert_weight_to_spyre
+# Host bytes a chunk of an expert stack stages: the copy is host-bound, and a chunk's
+# transpose stays in cache where a whole stack's does not.
+_EXPERT_CHUNK_BYTES = 32 << 20
 
-    if any(pad):
-        weight = F.pad(weight, pad)
-    if not kernel_order:
-        moved = dma_moe_expert_weight_to_spyre(weight)
-        assert moved is not None
-        return moved
+
+def _gather_layout(weight: torch.Tensor) -> SpyreTensorLayout | None:
+    """The ``[E, C, F]`` gather layout of the ``dma_*`` helpers; None off whole sticks."""
+    from torch_spyre._C import SpyreTensorLayout, get_device_dtype
+
+    experts, contract, free = weight.shape
+    eps = SpyreTensorLayout(list(weight.shape), weight.dtype).elems_per_stick()
+    if free % eps:
+        return None
+    return SpyreTensorLayout(
+        [experts, contract, free // eps, eps],
+        [contract * free, free, eps, 1],
+        get_device_dtype(weight.dtype),
+        {(0,): experts, (1,): contract, (2, 3): free},
+    )
+
+
+def _to_spyre_expert_weight(
+    weight: torch.Tensor,
+    pad: tuple[int, ...],
+    *,
+    kernel_order: bool = False,
+    prepare: Callable[[torch.Tensor, slice], torch.Tensor] | None = None,
+) -> torch.Tensor:
+    """Move an ``[E, C, F]`` expert stack, widened by the ``F.pad`` spec ``pad``, to the device
+    in chunks of experts, each transformed by ``prepare(chunk, experts)`` when given."""
+    from torch_spyre._C import copy_tensor
+    from torch_spyre.model_utils import spyre_empty_with_layout
+
     if not torch.spyre.is_initialized():
         torch.empty(0, dtype=weight.dtype, device="spyre")
-    weight = weight.contiguous()
-    layout = _expert_kernel_layout(weight)
-    assert weight.shape[-1] % layout.elems_per_stick() == 0, "the free dim must span whole sticks"
+    assert len(pad) <= 4, "pad never touches the expert axis, so chunks pad like the stack"
+    padded = torch.empty(weight.shape, dtype=weight.dtype, device="meta")
+    if any(pad):
+        padded = F.pad(padded, pad)
+    layout = _expert_kernel_layout(padded) if kernel_order else _gather_layout(padded)
+    assert layout is not None, "the free dim must span whole sticks"
     # Lands on the current Spyre device, as the ``dma_*`` helpers do.
-    return weight.to(device_layout=layout)  # ty: ignore[no-matching-overload]
+    dst = spyre_empty_with_layout(padded.size(), padded.stride(), weight.dtype, layout, device=None)
+    experts = weight.shape[0]
+    per_expert = padded[0].numel() * weight.element_size()
+    chunk = max(1, min(experts, _EXPERT_CHUNK_BYTES // max(1, per_expert)))
+    for start in range(0, experts, chunk):
+        part = weight[start : start + chunk]
+        if prepare is not None:
+            part = prepare(part, slice(start, min(start + chunk, experts)))
+        part = F.pad(part, pad) if any(pad) else part.contiguous()
+        copy_tensor(part, dst[start : start + chunk], non_blocking=False)
+    return dst
+
+
+def _chunked_down_transform(
+    transform: Callable[[torch.Tensor, slice], torch.Tensor],
+) -> Callable[[torch.Tensor, slice], torch.Tensor]:
+    def prepare(part: torch.Tensor, experts: slice) -> torch.Tensor:
+        return transform(part.transpose(1, 2), experts).transpose(1, 2)
+
+    return prepare
 
 
 def _chunk_entry_constants(chunks: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -512,24 +766,22 @@ def _chunk_pool_alias(pool: torch.Tensor, chunks: int) -> torch.Tensor:
     experts, contract, free = pool.shape
     if contract % chunks:
         raise ValueError(f"gate/up contract dim {contract} must divide into {chunks} chunks")
-    eps = SpyreTensorLayout([experts, contract, free], pool.dtype).elems_per_stick()
+    expected = _gather_layout(pool)
+    assert expected is not None, "a gather pool spans whole sticks"
+    _check_pool_layout(pool, expected)
+    eps = expected.elems_per_stick()
     device_dtype = get_device_dtype(pool.dtype)
-    _check_pool_layout(
-        pool,
-        SpyreTensorLayout(
-            [experts, contract, free // eps, eps], [contract * free, free, eps, 1], device_dtype
-        ),
-    )
     c4 = contract // chunks
     layout = SpyreTensorLayout(
         [experts * chunks, c4, free // eps, eps],
         [c4 * free, free, eps, 1],
         device_dtype,
+        {(0,): experts * chunks, (1,): c4, (2, 3): free},
     )
     return _C.reinterpret_tensor_with_layout(
         pool,
-        [experts * chunks, c4, free],
-        [c4 * free, free, 1],
+        (experts * chunks, c4, free),
+        (c4 * free, free, 1),
         0,
         layout,
     )
@@ -552,13 +804,148 @@ def _down_chunk_pool_alias(pool: torch.Tensor, chunks: int) -> torch.Tensor:
         )
     _check_pool_layout(pool, _expert_kernel_layout(pool))
     chunk_hidden = hidden // chunks
-    size = [experts * chunks, inter, chunk_hidden]
-    stride = [inter * chunk_hidden, chunk_hidden, 1]
+    size = (experts * chunks, inter, chunk_hidden)
+    stride = (inter * chunk_hidden, chunk_hidden, 1)
     layout = SpyreTensorLayout(size, stride, pool.dtype, [1, 0, 2])
     return _C.reinterpret_tensor_with_layout(pool, size, stride, 0, layout)
 
 
-def _prepare_layer(layer: Any) -> None:
+def _prepare_biases(
+    layer: RoutedExperts, inter: int, pad: int, chunks: int
+) -> _ExpertBiases | None:
+    """Relayout ``w13_bias`` / ``w2_bias`` next to the pools.
+
+    ``_prepare_layer`` has already checked both shapes against the weights. The host
+    parameters stay. They are tiny next to the weight stacks, and upstream's
+    ``get_fused_moe_quant_config`` still reads them. The kernels read ``spyre_moe_biases``.
+    """
+    # SGLang registers both, as w13_weight_bias / w2_weight_bias in fp32, when ``with_bias``;
+    # the kernels add them in the weights' dtype.
+    if not hasattr(layer, "w13_weight_bias"):
+        return None
+    dtype = layer.spyre_moe_gate.dtype
+    w13_bias = layer.get_parameter("w13_weight_bias").data.to(dtype)
+    if layer.spyre_moe_recipe.activation == "swigluoai":
+        w13_bias = deinterleave_gate_up(w13_bias)
+    w2_bias = layer.get_parameter("w2_weight_bias").data.to(dtype)
+    experts, hidden = w2_bias.shape
+    # Every rank adds this full down bias before MoERunner's all-reduce, as upstream's
+    # kernels do. The model loader must zero ``w2_bias`` off rank 0. gpt-oss's loader
+    # does; vLLM's generic RoutedExperts weight loader copies it onto every rank.
+    biases = _ExpertBiases(
+        gate=_to_spyre_expert_weight(w13_bias[:, :inter].unsqueeze(1), (0, pad)),
+        up=_to_spyre_expert_weight(w13_bias[:, inter:].unsqueeze(1), (0, pad)),
+        down=_to_spyre_expert_weight(w2_bias.unsqueeze(1), ()),
+        down_chunks=_to_spyre_expert_weight(
+            w2_bias.reshape(experts * chunks, 1, hidden // chunks), ()
+        ),
+    )
+    return biases
+
+
+# Routed-expert layers prepared on threads while a model loads. The pool belongs to one
+# ``prepare_moe_layers_on_threads`` context: leaving it waits, re-raises the first failure
+# and joins the threads, also when the load raises.
+
+_DEFAULT_PREP_THREADS = 8
+_MAX_PREP_THREADS = 16
+
+_prep_thread = threading.local()
+
+
+def _prep_thread_count() -> int:
+    """``SPYRE_MOE_PREP_THREADS``, else min(8, torch's threads, this rank's CPU share); 1 to 16."""
+    threads = envs.SPYRE_MOE_PREP_THREADS
+    if threads < 0:
+        raise ValueError(f"SPYRE_MOE_PREP_THREADS must be 0 or more, got {threads}")
+    if threads == 0:
+        threads = min(_DEFAULT_PREP_THREADS, torch.get_num_threads())
+    return max(1, min(threads, _MAX_PREP_THREADS))
+
+
+def _start_prep_thread(device_index: int) -> None:
+    torch.spyre.set_device(device_index)
+    _prep_thread.stream = torch.spyre.Stream()
+
+
+class _MoePrep:
+    def __init__(self) -> None:
+        self._threads: int | None = None
+        self._pool: ThreadPoolExecutor | None = None
+        self._futures: list[Future[None]] = []
+        self._started = False
+
+    def prepare(self, layer: RoutedExperts) -> None:
+        if self._threads is None:
+            self._threads = _prep_thread_count()
+        if self._threads <= 1 or not self._started:
+            # The first layer runs here, which also starts the runtime the threads share.
+            _prepare_layer(layer)
+            self._started = True
+            return
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(
+                max_workers=self._threads,
+                thread_name_prefix="spyre-moe-prep",
+                initializer=_start_prep_thread,
+                initargs=(torch.spyre.current_device(),),
+            )
+            logger.info(
+                "Spyre MoE: preparing routed-expert layers on %d threads, each staging "
+                "%d MiB of host copies at a time.",
+                self._threads,
+                _EXPERT_CHUNK_BYTES >> 20,
+            )
+        self._futures.append(self._pool.submit(self._prepare_on_thread, layer))
+
+    @staticmethod
+    def _prepare_on_thread(layer: RoutedExperts) -> None:
+        with torch.spyre.stream(_prep_thread.stream):
+            _prepare_layer(layer)
+
+    def wait(self) -> None:
+        futures, self._futures = self._futures, []
+        for future in futures:
+            future.result()
+
+    def shutdown(self) -> None:
+        self._futures.clear()
+        if self._pool is not None:
+            self._pool.shutdown(cancel_futures=True)
+            self._pool = None
+
+
+_active_prep: contextvars.ContextVar[_MoePrep | None] = contextvars.ContextVar(
+    "spyre_moe_prep", default=None
+)
+
+
+@contextmanager
+def prepare_moe_layers_on_threads() -> Iterator[None]:
+    """Prepare the MoE layers of the model loaded inside on ``SPYRE_MOE_PREP_THREADS`` threads.
+
+    The first layer runs on the caller, which starts the runtime; leaving the context waits
+    for the rest and re-raises the first failure. Outside it, layers run on the caller.
+    """
+    prep = _MoePrep()
+    token = _active_prep.set(prep)
+    try:
+        yield
+        prep.wait()
+    finally:
+        _active_prep.reset(token)
+        prep.shutdown()
+
+
+def _prepare_layer_soon(layer: RoutedExperts) -> None:
+    prep = _active_prep.get()
+    if prep is None:
+        _prepare_layer(layer)
+    else:
+        prep.prepare(layer)
+
+
+def _prepare_layer(layer: RoutedExperts) -> None:
     from torch_spyre._C import get_elem_in_stick
 
     if hasattr(layer, "spyre_moe_gate"):
@@ -575,6 +962,17 @@ def _prepare_layer(layer: Any) -> None:
         raise ValueError(
             f"unexpected MoE expert weight shapes: w13={tuple(w13.shape)} w2={w2_shape}"
         )
+    # A bias with the wrong expert count matches its sibling and
+    # would otherwise gather out of range.
+    if hasattr(layer, "w13_weight_bias"):
+        w13_bias_shape = tuple(layer.get_parameter("w13_weight_bias").shape)
+        w2_bias_shape = tuple(layer.get_parameter("w2_weight_bias").shape)
+        if w13_bias_shape != (experts, 2 * inter) or w2_bias_shape != (experts, hidden):
+            raise ValueError(
+                f"unexpected MoE expert bias shapes: w13_bias={w13_bias_shape} "
+                f"w2_bias={w2_bias_shape}, expected {(experts, 2 * inter)} and "
+                f"{(experts, hidden)}"
+            )
 
     from torch_spyre._inductor import config as spyre_config
 
@@ -584,32 +982,38 @@ def _prepare_layer(layer: Any) -> None:
         hidden, layer.top_k, stick, spyre_config.sencores, envs.SPYRE_MOE_CHUNKS
     )
     # TP can leave intermediate shards mid-stick; zero-padding is inert because those
-    # activation lanes multiply zero rows in the down stack.
+    # activation lanes multiply zero rows in the down stack. A gate/up bias pads with zeros
+    # too, and its padded activation lanes still meet those zero rows.
     pad = -inter % stick
+    if layer.spyre_moe_recipe.activation == "swigluoai":
+        # gate on the even rows, up on the odd ones (deinterleave_gate_up), as views.
+        gate, up = w13[:, 0::2, :], w13[:, 1::2, :]
+    else:
+        gate, up = w13[:, :inter, :], w13[:, inter:, :]
     # Share gate/up allocations between persistent and gathered chunk views.
-    layer.spyre_moe_gate = _to_spyre_expert_weight(w13[:, :inter, :].transpose(1, 2), (0, pad))
-    layer.spyre_moe_up = _to_spyre_expert_weight(w13[:, inter:, :].transpose(1, 2), (0, pad))
+    layer.spyre_moe_gate = _to_spyre_expert_weight(gate.transpose(1, 2), (0, pad))
+    layer.spyre_moe_up = _to_spyre_expert_weight(up.transpose(1, 2), (0, pad))
     layer.spyre_moe_chunks = chunks
     layer.spyre_moe_gate_alias = _chunk_pool_alias(layer.spyre_moe_gate, chunks)
     layer.spyre_moe_up_alias = _chunk_pool_alias(layer.spyre_moe_up, chunks)
-    del layer.w13_weight, w13
+    del layer.w13_weight, w13, gate, up  # gate and up are views of w13
     w2 = layer.get_parameter("w2_weight").data
     transform_down = layer.spyre_moe_recipe.prepare_down_weight
-    if transform_down is not None:
-        w2 = transform_down(w2)
+    prepare = _chunked_down_transform(transform_down) if transform_down is not None else None
     # Keep the complete stack for persistent compute and expose a view for gathered decode.
     layer.spyre_moe_down = _to_spyre_expert_weight(
-        w2.transpose(1, 2), (0, 0, 0, pad), kernel_order=True
+        w2.transpose(1, 2), (0, 0, 0, pad), kernel_order=True, prepare=prepare
     )
     layer.spyre_moe_down_alias = _down_chunk_pool_alias(layer.spyre_moe_down, chunks)
     layer.spyre_moe_chunk_scale, layer.spyre_moe_chunk_offsets = _chunk_entry_constants(chunks)
-    logger.info(
+    logger.info_once(
         "Spyre MoE: selected %d gathered weight chunks (top_k=%d, cores=%d).",
         chunks,
         layer.top_k,
         spyre_config.sencores,
     )
     del layer.w2_weight, w2
+    layer.spyre_moe_biases = _prepare_biases(layer, inter, pad, chunks)
 
     dtype = layer.spyre_moe_gate.dtype
     layer.spyre_moe_stick = stick
@@ -619,7 +1023,7 @@ def _prepare_layer(layer: Any) -> None:
         else dtype
     )
     layer.spyre_moe_route_identity = torch.eye(stick, dtype=dtype).to("spyre")
-    logger.info(
+    logger.info_once(
         "Spyre: relaid out routed-expert stacks (%d experts, hidden=%d, intermediate=%d%s).",
         experts,
         hidden,
@@ -629,48 +1033,50 @@ def _prepare_layer(layer: Any) -> None:
 
 
 
-def configure_spyre_moe_layer(
-    layer: torch.nn.Module,
-    recipe: SpyreMoERecipe,
-    *,
-    top_k: int,
-    renormalize: bool = True,
-) -> None:
-    """Opt one SGLang ``FusedMoE`` into Spyre, before weight loading.
-
-    Mirrors upstream's checks for what the kernels implement: unquantized,
-    bias-free, local experts with normalized top-k routing.
-    """
-    from sglang.srt.layers.quantization.unquant import UnquantizedFusedMoEMethod
-
-    if not isinstance(getattr(layer, "quant_method", None), UnquantizedFusedMoEMethod):
-        raise NotImplementedError("Spyre MoE backend does not support quantized experts.")
-    if getattr(layer, "with_bias", False):
-        raise NotImplementedError("Spyre MoE backend does not support expert biases.")
-    if getattr(layer, "num_local_experts", None) != getattr(layer, "num_experts", None):
-        raise NotImplementedError("Spyre MoE backend requires local experts (ep_size=1).")
-    if not renormalize:
-        raise NotImplementedError("Spyre MoE backend requires normalized top-k routing weights.")
-    layer.spyre_moe_recipe = recipe
-    layer.spyre_moe_regions = {}
-    layer.top_k = top_k
-
-
 def prepare_moe_layer(layer: torch.nn.Module) -> None:
     """Replace the loaded expert stacks with the Spyre device layout (upstream
-    ``SpyreUnquantizedFusedMoEMethod.process_weights_after_loading``)."""
-    _prepare_layer(layer)
+    ``SpyreUnquantizedFusedMoEMethod.process_weights_after_loading``); inside
+    ``prepare_moe_layers_on_threads`` the layer may finish on a worker thread."""
+    if getattr(layer, "spyre_moe_recipe", None) is None:
+        raise NotImplementedError(
+            "Spyre MoE backend requires an explicit model-specific recipe; "
+            "this architecture has not opted in."
+        )
+    _prepare_layer_soon(layer)
 
 
 def spyre_moe_forward(
-    layer: torch.nn.Module, x: torch.Tensor, router_logits: torch.Tensor
+    layer: Any, x: torch.Tensor, router_logits: torch.Tensor
 ) -> torch.Tensor:
     """Routed-expert output for ``x`` [T, H] on Spyre from raw logits [T, E].
 
-    Upstream ``SpyreUnquantizedFusedMoEMethod.apply_monolithic``, eager branch.
+    Upstream ``SpyreUnquantizedFusedMoEMethod.apply_monolithic``.
     """
     tokens = x.shape[0]
+    if torch.compiler.is_compiling():
+        # Traced into the block graph, which SpyreMoERunner only does for stick-aligned
+        # batches: the persistent form runs inline, without compiled regions or their
+        # scopes. An in-graph fp32 softmax cannot be lowered, so routing stays in the
+        # logits' dtype.
+        # Note: This branching here is solely done to support eager and compiled
+        # execution of the experts.
+        recipe = layer.spyre_moe_recipe
+        if recipe.routing == "full_softmax":
+            route = _route(layer, _probs(router_logits, router_logits.dtype))
+        else:
+            route = _route_selected(layer, _topk_probs(router_logits, layer.top_k))
+        return _moe_persistent_in_graph(
+            x,
+            route,
+            layer.spyre_moe_gate,
+            layer.spyre_moe_up,
+            layer.spyre_moe_down,
+            recipe.activation,
+            layer.spyre_moe_biases,
+            group=recipe.experts_per_trip(tokens),
+        )
     moe_scope, persistent_scope = _compiler_scopes()
+    # A single row is handed to the region whole, so no row slice needs an addressable offset.
     if tokens == 1 or (
         tokens <= envs.SPYRE_MOE_GATHERED_MAX_TOKENS
         and _rows_are_stick_addressable(x, router_logits, layer.spyre_moe_stick)
@@ -698,6 +1104,8 @@ def spyre_moe_forward(
 __all__ = [
     "SpyreMoERecipe",
     "configure_spyre_moe_layer",
+    "deinterleave_gate_up",
     "prepare_moe_layer",
+    "prepare_moe_layers_on_threads",
     "spyre_moe_forward",
 ]

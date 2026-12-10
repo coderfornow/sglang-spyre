@@ -4,7 +4,7 @@ When SGLang runs with the model body on Spyre, RMSNorm, activations, RoPE and
 linear run on the device and the residual stream stays resident across the
 forward pass, so the CPU<->Spyre boundary is crossed once per forward.
 
-Reuse strategy: SGLang's ops are ``BaseFusedOp`` subclasses (the 0.5.21 name of
+Reuse strategy: SGLang's ops are ``BaseFusedOp`` subclasses (the 0.5.21+ name of
 ``MultiPlatformOp``) whose dispatch consults
 ``_oot_forward_registry[get_dispatch_key_name()]`` first. We register a Spyre
 forward per op class via ``BaseFusedOp.register_oot_forward(op_cls, fn,
@@ -204,6 +204,10 @@ def register_spyre_ops() -> list[str]:
             mod = __import__(module_path, fromlist=[cls_name])
             op_cls = getattr(mod, cls_name)
             BaseFusedOp.register_oot_forward(op_cls, fn, SPYRE_KEY)
+            # SGLang caches fn.__get__(op) in _forward_method; Dynamo, tracing a
+            # compiled block, reconstructs that bound method as
+            # getattr(op, fn.__name__), so the class must carry it by name.
+            setattr(op_cls, fn.__name__, fn)
             registered.append(cls_name)
         except Exception:
             pass
