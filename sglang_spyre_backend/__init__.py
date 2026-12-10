@@ -62,11 +62,14 @@ def _install_device_module_stubs(spyre_mod) -> None:
     d["_sglang_stubs_installed"] = True
 
 
-def _install_when_imported(target: str, module: str, func: str) -> None:
+def _install_when_imported(
+    target: str, module: str, func: str, ready_attr: str = "HfModelConfigParser"
+) -> None:
     """Call ``module.func()`` once ``target`` has finished importing.
 
     activate() runs while ``sglang.srt.*`` is mid-import, so it must not import
-    SGLang itself; a meta-path finder wraps the target's loader instead.
+    SGLang itself; a meta-path finder wraps the target's loader instead. If the
+    target is already in ``sys.modules`` and defines ``ready_attr``, run now.
     """
     import importlib
     import importlib.abc
@@ -79,7 +82,7 @@ def _install_when_imported(target: str, module: str, func: str) -> None:
         mod = sys.modules[target]
         if getattr(mod, "_spyre_hooked", False):
             return
-        if hasattr(mod, "HfModelConfigParser"):
+        if hasattr(mod, ready_attr):
             mod._spyre_hooked = True
             run()
             return
@@ -107,6 +110,20 @@ def _install_when_imported(target: str, module: str, func: str) -> None:
     sys.meta_path.insert(0, _Finder())
 
 
+def register_cli_choices() -> None:
+    """General plugin: make ``--attention-backend spyre|spyre_paged`` parse.
+
+    SGLang 0.5.23 parses server args before the platform plugin activates, so
+    the backend names must be in the choice lists by then. ``load_plugins()``
+    runs this first. Card-free and import-light.
+    """
+    from sglang.srt.arg_groups.choices import ATTENTION_BACKEND_CHOICES
+
+    for name in ("spyre", "spyre_paged"):
+        if name not in ATTENTION_BACKEND_CHOICES:
+            ATTENTION_BACKEND_CHOICES.append(name)
+
+
 def activate():
     """Return platform class name if Spyre hardware is available.
 
@@ -130,7 +147,9 @@ def activate():
         try:
             from sglang_spyre_backend.threading_config import configure_threading
 
-            configure_threading(worker_count=1)
+            # WORLD_SIZE is the TP size in a scheduler child (reindex_device_id);
+            # in the parent it is 1 until apply_server_args_defaults re-splits.
+            configure_threading(worker_count=int(os.environ.get("WORLD_SIZE", "1")))
         except Exception as exc:  # never block platform discovery on this
             import logging
 
@@ -171,6 +190,26 @@ def activate():
             "sglang_spyre_backend.models",
             "install_config_hooks",
         )
+
+        # TP>1: spyreccl process groups and Spyre-tensor collectives, installed
+        # when parallel_state is imported, before the scheduler builds its groups
+        # (init_backend runs after that). No-op unless WORLD_SIZE > 1.
+        _install_when_imported(
+            "sglang.srt.distributed.parallel_state",
+            "sglang_spyre_backend.distributed",
+            "install_tp_collectives",
+            ready_attr="GroupCoordinator",
+        )
+
+        # spyre-inference #1636: flex and torch-spyre read these when the device
+        # runtime starts (first device op, after this). PF only; explicit wins.
+        if os.environ.get("FLEX_DEVICE") == "PF":
+            for name in ("SPYRE_HAZARD_TRACKER", "SPYRE_HAZARD_COMPLETED_READS"):
+                os.environ.setdefault(name, "1")
+        # spyre-inference #1698: a process's first multi-threaded MKL vector-math
+        # call computes some chunks on a less accurate path, differently per
+        # process. A one-element call runs single-threaded and sets MKL up first.
+        torch.zeros(1, dtype=torch.float32, device="cpu").cos()
 
         return "sglang_spyre_backend.platform.SpyreSRTPlatform"
 

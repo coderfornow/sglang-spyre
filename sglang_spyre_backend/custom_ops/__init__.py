@@ -177,6 +177,14 @@ def _install_post_load_hook() -> None:
                 self.model,
                 default_token_buckets(budget, int(getattr(args, "max_running_requests", 1) or 1)),
             )
+            # spyre-inference #1915: SGLang freezes the GC heap only after CUDA
+            # graph capture, which Spyre skips. Without it each gen-2 collection
+            # rescans the loaded model, and at TP>1 the other ranks wait for it
+            # at the next all-reduce.
+            import gc
+
+            gc.collect()
+            gc.freeze()
         return result
 
     ModelRunner.load_model = _spyre_load_model
@@ -186,7 +194,7 @@ def _install_post_load_hook() -> None:
 def _defer_patch_until_class_exists(mr_mod) -> None:
     """The model_runner module is mid-import and ModelRunner isn't bound yet.
 
-    SGLang 0.5.21 calls ``init_backend()`` from model_runner's own module body,
+    SGLang 0.5.21+ calls ``init_backend()`` from model_runner's own module body,
     before ``class ModelRunner`` runs, and its callers bind the class with
     ``from ... import ModelRunner``, which reads the module dict and never
     reaches a module ``__getattr__``. So a meta-path finder wraps the module's

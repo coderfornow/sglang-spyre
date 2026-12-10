@@ -47,7 +47,7 @@ from sglang_spyre_backend.moe import (
     SpyreMoERecipe,
     configure_spyre_moe_layer,
     prepare_moe_layer,
-    spyre_moe_forward,
+    prepare_moe_layers_on_threads,
 )
 
 logger = logging.getLogger(__name__)
@@ -119,9 +119,11 @@ def force_text_backbone(config: Any) -> Any:
     return text_config
 
 
-def _fold_gemma4_expert_scale(down_weight: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    """Fold Gemma's output scale into the source down-projection stack."""
-    return down_weight * scale.detach().to(down_weight.dtype).view(-1, 1, 1)
+def _fold_gemma4_expert_scale(
+    down_weight: torch.Tensor, experts: slice, scale: torch.Tensor
+) -> torch.Tensor:
+    """Fold Gemma's output scale into a chunk of the source down-projection stack."""
+    return down_weight * scale[experts].detach().to(down_weight.dtype).view(-1, 1, 1)
 
 
 def configure_gemma4_moe_layers(layers) -> int:
@@ -137,6 +139,9 @@ def configure_gemma4_moe_layers(layers) -> int:
                 activation="gelu_tanh",
                 routing="full_softmax",
                 prepare_down_weight=partial(_fold_gemma4_expert_scale, scale=moe.per_expert_scale),
+                # Upstream #1632: 4 experts per trip between 128 and 512 tokens.
+                expert_group=4,
+                expert_group_tokens=(128, 512),
             ),
             top_k=moe.topk.topk_config.top_k,
         )
@@ -243,12 +248,18 @@ def post_load(model: torch.nn.Module) -> None:
                 "gemma-4 MoE checkpoint, but no decoder layer exposes `moe`: SGLang has "
                 "moved it; update configure_gemma4_moe_layers."
             )
-        for decoder in layers:
-            moe = getattr(decoder, "moe", None)
-            if moe is not None and getattr(moe, "_spyre_moe", False):
+        spyre_moes = [
+            m for m in (getattr(d, "moe", None) for d in layers)
+            if m is not None and getattr(m, "_spyre_moe", False)
+        ]
+        # Upstream #1609: layers prepare on SPYRE_MOE_PREP_THREADS threads; the
+        # block exits once every fold has read per_expert_scale.
+        with prepare_moe_layers_on_threads():
+            for moe in spyre_moes:
                 prepare_moe_layer(moe.experts)
-                # Folded into the down stack; the routing weights must not apply it twice.
-                moe.per_expert_scale.data.fill_(1.0)
+        # Folded into the down stack; the routing weights must not apply it twice.
+        for moe in spyre_moes:
+            moe.per_expert_scale.data.fill_(1.0)
 
 
 __all__ = [
