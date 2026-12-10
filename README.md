@@ -109,6 +109,14 @@ uv sync --frozen
 source .venv/bin/activate
 ```
 
+On IBM Z (s390x), SGLang, torchvision, grpcio and xgrammar build from source, and
+SGLang needs one patch until triton is optional upstream:
+
+```bash
+GRPC_PYTHON_BUILD_SYSTEM_OPENSSL=1 CXXFLAGS=-fno-lto uv sync --frozen
+python patches/apply_sglang.py   # again after every uv sync
+```
+
 `torch-spyre` must be built on a supported Spyre host with the IBM runtime and
 compiler available. Set the rank variables before importing torch-spyre:
 
