@@ -11,17 +11,19 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    # Keep this compatibility set aligned with spyre-inference.  SGLang 0.5.21
-    # is the newest release that still pins torch 2.13.0: 0.5.22 moves to
-    # torch 2.14.1 and transformers 5.19.0, outside spyre-inference's
-    # torch==2.13.0 / transformers<5.17 contract.
-    "sglang==0.5.21",
-    "torch==2.13.0",
+    # Keep this compatibility set aligned with spyre-inference, which pins
+    # torch==2.14.1 and no longer caps transformers. SGLang 1.0.0 pins the same
+    # torch.
+    "sglang==1.0.0",
+    "torch==2.14.1",
     "torch-spyre",
     # Imported by SGLang at module load even though Spyre never dispatches it.
     # Same triton-cpu build spyre-inference installs on x86_64.
     "triton==3.8.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "torchvision==0.28.0",
+    "torchvision==0.29.1",
+    # Direct so [tool.uv.sources] can take the +cpu wheel: SGLang imports it at
+    # startup and the PyPI x86_64 wheel is a CUDA build (libcudart.so.13).
+    "torchcodec==0.17.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -41,43 +43,65 @@ Issues = "https://github.com/torch-spyre/sglang-spyre/issues"
 [project.entry-points."sglang.srt.platforms"]
 spyre = "sglang_spyre_backend:activate"
 
+[project.entry-points."sglang.srt.plugins"]
+spyre = "sglang_spyre_backend:register_cli_choices"
+
+[dependency-groups]
+dev = ["pytest"]
+
 [tool.setuptools.packages.find]
-include = ["sglang_spyre_backend*", "sglang_oot_patches*"]
+include = ["sglang_spyre_backend*"]
 
 [tool.uv]
 prerelease = "allow"
+# SGLang 1.0.0 ships Linux wheels only and no sdist; resolve for the x86_64
+# Spyre hosts.
+required-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 override-dependencies = [
-    # Align SGLang's fast-moving transitive stack with spyre-inference, which
-    # locks transformers 5.16.1 under its <5.17 cap.
-    "transformers==5.16.1",
-    # transformers 5.16 needs tokenizers >=0.23.1; SGLang 0.5.21 pins 0.22.2
-    # only to keep CLIPTokenizer working, which no Spyre text model uses.
-    # Same version spyre-inference locks.
-    "tokenizers==0.23.3",
     # Spyre does not use the audio path; its binary wheel is not available in
     # the runtime image.
     "torchaudio; sys_platform == 'never'",
-    "torch==2.13.0",
-    "torchvision==0.28.0",
+    "torch==2.14.1",
+    "torchvision==0.29.1",
+    # SGLang's CUDA/ROCm kernels and runtimes. Spyre never dispatches them and
+    # SGLang imports them lazily, so they are left out on every architecture
+    # (about 1.3 GB of x86_64 wheels).
+    "cuda-python; sys_platform == 'never'",
+    "flashinfer-python; sys_platform == 'never'",
+    "humming-kernels; sys_platform == 'never'",
+    "kernels; sys_platform == 'never'",
+    "nvidia-cutlass-dsl; sys_platform == 'never'",
+    "nvidia-mathdx; sys_platform == 'never'",
+    "nvidia-ml-py; sys_platform == 'never'",
+    "nvshmem4py-cu13; sys_platform == 'never'",
+    "quack-kernels; sys_platform == 'never'",
+    "sgl-deep-ep; sys_platform == 'never'",
+    "sgl-deep-gemm; sys_platform == 'never'",
+    "sgl-fa3; sys_platform == 'never'",
+    "sgl-flash-mla; sys_platform == 'never'",
+    "sglang-kernel; sys_platform == 'never'",
+    "tilelang; sys_platform == 'never'",
+    "torch-memory-saver; sys_platform == 'never'",
 ]
 
 [tool.uv.extra-build-dependencies]
-torch-spyre = ["torch==2.13.0"]
+torch-spyre = ["torch==2.14.1"]
 
 [tool.uv.extra-build-variables.torch-spyre]
-USE_SPYRE_PROFILER = "0"
 # Must equal [tool.spyre-rpms] bundle, as in spyre-inference: a change makes uv
 # rebuild a cached torch-spyre wheel against the new RPMs.
-SPYRE_RPM_BUNDLE = "main_nightly_2026_10_27"
+SPYRE_RPM_BUNDLE = "main_snap_2026_12_08_04"
 
 [tool.uv.sources]
-torch-spyre = { git = "https://github.com/torch-spyre/torch-spyre", rev = "64870622fc39cda7e344a271decb901e7088c6c6" }
+torch-spyre = { git = "https://github.com/torch-spyre/torch-spyre", rev = "8308ccb0b96f2f12247d5bd1c67252a97212d443" }
 torch = [{ index = "pytorch-cpu" }]
 triton = [
   { url = "https://github.com/triton-lang/triton-cpu/releases/download/v3.8.0/triton-3.8.0+cpu-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", marker = "python_version == '3.11'" },
   { url = "https://github.com/triton-lang/triton-cpu/releases/download/v3.8.0/triton-3.8.0+cpu-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", marker = "python_version >= '3.12'" },
 ]
 torchvision = [{ index = "pytorch-cpu" }]
+torchcodec = [{ index = "pytorch-cpu" }]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
@@ -89,7 +113,7 @@ explicit = true
 # Check it offline with spyre-inference's
 # `python3 scripts/lock_spyre_rpms.py --verify --pyproject <this file>`.
 [tool.spyre-rpms]
-bundle = "main_nightly_2026_10_27"
+bundle = "main_snap_2026_12_08_04"
 packages = [
   "ibm-aiu-toolbox-e2e",
   "ibm-deeptools",
