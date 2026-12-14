@@ -5,7 +5,7 @@ the Triton kernels ``alloc_extend_kernel`` / ``alloc_decode_kernel``
 (mem_cache/allocator/paged.py). Triton has no Spyre backend, so on Spyre they
 crash with ``RuntimeError: 0 active drivers``.
 
-SGLang 0.5.21 ships ``alloc_extend_naive``, a pure-torch reference of the
+SGLang ships ``alloc_extend_naive``, a pure-torch reference of the
 extend kernel with the same page-fill layout, so extend reuses it unchanged.
 Decode is the one-token special case: the slot after ``last_loc`` when it stays
 inside its page, otherwise the first slot of the next free page. Each request's

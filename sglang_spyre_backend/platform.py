@@ -30,6 +30,11 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
         if getattr(server_args, "dtype", "auto") == "auto":
             server_args.dtype = "float16"
 
+        # The attention builder counts decodes as the batch's leading one-token
+        # sequences (vLLM orders decodes first); a mixed chunk puts them last.
+        if getattr(server_args, "enable_mixed_chunk", False):
+            server_args.enable_mixed_chunk = False
+
         # The synchronized paged backend is the production-comparable path.
         if getattr(server_args, "attention_backend", None) is None:
             server_args.attention_backend = "spyre_paged"
@@ -82,22 +87,14 @@ class SpyreSRTPlatform(SRTPlatform, SpyreDeviceMixin):
             "core uses graph_runner=None and never requests a graph runner class."
         )
 
-    def get_mha_kv_pool_cls(self) -> type:
-        from sglang_spyre_backend.memory_pool import SpyreMHATokenToKVPool
+    def get_kv_pool_cls(self, *, kind) -> type | None:
+        # Only MHA has a Spyre pool. MLA (DeepSeek) and DSA (DeepSeek V3.2) are
+        # not supported; None keeps SGLang's in-tree class for them.
+        if kind == "mha":
+            from sglang_spyre_backend.memory_pool import SpyreMHATokenToKVPool
 
-        return SpyreMHATokenToKVPool
-
-    def get_mla_kv_pool_cls(self) -> type:
-        # MLA (DeepSeek) not yet supported on Spyre; fall back to MHA
-        from sglang_spyre_backend.memory_pool import SpyreMHATokenToKVPool
-
-        return SpyreMHATokenToKVPool
-
-    def get_dsa_kv_pool_cls(self) -> type:
-        # DSA (DeepSeek V3.2) not yet supported
-        from sglang_spyre_backend.memory_pool import SpyreMHATokenToKVPool
-
-        return SpyreMHATokenToKVPool
+            return SpyreMHATokenToKVPool
+        return None
 
     def get_paged_allocator_cls(self) -> type:
         # SGLang's PagedTokenToKVPoolAllocator.alloc_extend/alloc_decode dispatch

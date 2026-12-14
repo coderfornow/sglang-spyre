@@ -172,17 +172,15 @@ def bodify_model_for_spyre(model, token_buckets: list[int] | None = None):
         rope_device_cache(m, SPYRE, torch.float16)
 
     # 2. Re-dispatch fused ops: dispatch is resolved lazily on first call, but any
-    # op already called (or pinned in __init__) cached a CPU path.
+    # op already called (or pinned in __init__) cached a CPU path. Clearing the
+    # cached method makes BaseFusedOp resolve it again on the next call.
     import sglang_spyre_backend.register  # noqa: F401
 
     redispatched = 0
     for m in model.modules():
-        if hasattr(m, "dispatch_forward") and hasattr(m, "_forward_method"):
-            try:
-                m._forward_method = m.dispatch_forward()
-                redispatched += 1
-            except Exception:
-                logger.debug("re-dispatch failed for %s", type(m).__name__, exc_info=True)
+        if hasattr(m, "_resolve_forward_method") and getattr(m, "_forward_method", None) is not None:
+            m._forward_method = None
+            redispatched += 1
     logger.info("bodify: re-dispatched %d fused ops", redispatched)
 
     # 3. Boundary hooks: embed output -> Spyre, body output -> CPU.
