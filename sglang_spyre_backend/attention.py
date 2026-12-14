@@ -9,7 +9,7 @@ The device kernels are ported verbatim in :mod:`sglang_spyre_backend.ops` and
 driven by :mod:`sglang_spyre_backend.spyre_attention`; this module only turns
 SGLang's ``ForwardBatch`` into the four tensors spyre-inference's builder reads
 (query start offsets, sequence lengths, the page table and the slot mapping).
-Baseline: spyre-inference a2b93b92 (2026-12-09).
+Baseline: spyre-inference dd9d5d1a (2026-12-12).
 
 Layers are grouped as spyre-inference groups them (#874, #960, #1317): one
 metadata builder per distinct (sliding window, KV heads, head size, query

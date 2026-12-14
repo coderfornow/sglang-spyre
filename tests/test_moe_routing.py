@@ -102,3 +102,12 @@ def test_configure_rejects_quantized_experts():
         moe.configure_spyre_moe_layer(
             layer, moe.SpyreMoERecipe("gelu_tanh", "full_softmax"), top_k=8
         )
+
+
+def test_region_compiles_once_without_spyre_inference(monkeypatch):
+    monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
+    layer = torch.nn.Module()
+    layer.spyre_moe_regions = {}
+    fn = lambda x: x  # noqa: E731
+    assert moe._region(layer, "gate", fn) is fn
+    assert moe._region(layer, "gate", lambda x: x) is fn

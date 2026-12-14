@@ -18,8 +18,8 @@ The exact machine-readable baseline is in [`compatibility.toml`](compatibility.t
 
 | Component | Pin |
 |---|---|
-| spyre-inference source | `a2b93b927d01df87f84f4b71e2146365780717a6` (main, 2026-12-09) |
-| torch-spyre | `8308ccb0b96f2f12247d5bd1c67252a97212d443` |
+| spyre-inference source | `dd9d5d1af442e64f00c55a181d5e9b878241d15e` (main, 2026-12-12) |
+| torch-spyre | `92954c6d811969a07a8b5bfe9b1802b6919e2ab7` |
 | vLLM (spyre-inference's reference leg) | `0.34.0` (`62d4bc3c7e33b1b6c906e233e6af2d3506c482ca`) |
 | PyTorch | `2.14.1` |
 | Transformers | `5.19.0` |

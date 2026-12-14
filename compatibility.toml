@@ -1,9 +1,9 @@
 # Reproducible compatibility baseline used by CI and hardware benchmarks.
 #
-# spyre-inference main at a2b93b92 (2026-12-09, #1995) and the pins its
+# spyre-inference main at dd9d5d1a (2026-12-12, #1818) and the pins its
 # pyproject.toml / uv.lock resolve to.
-spyre_inference_revision = "a2b93b927d01df87f84f4b71e2146365780717a6"
-torch_spyre_revision = "8308ccb0b96f2f12247d5bd1c67252a97212d443"
+spyre_inference_revision = "dd9d5d1af442e64f00c55a181d5e9b878241d15e"
+torch_spyre_revision = "92954c6d811969a07a8b5bfe9b1802b6919e2ab7"
 # The vLLM spyre-inference runs against; the parity benchmark's reference leg.
 vllm_version = "0.34.0"
 vllm_revision = "62d4bc3c7e33b1b6c906e233e6af2d3506c482ca"
