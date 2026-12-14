@@ -89,7 +89,8 @@ applicable (vLLM scheduler or runner plumbing) or out of scope.
 
 ## Current scope
 
-- Decoder-only text generation, tensor parallel size 1, FP16.
+- Decoder-only text generation, FP16, tensor parallel size 1, 2 or 4. bf16 at
+  TP>1, pipeline parallelism and data parallelism are rejected.
 - SGLang RadixCache with 128-token pages (spyre-inference's default block size).
 - `max_running_requests=1` is the validated configuration; the builder and the
   batched decode kernel accept several sequences, as in spyre-inference.
@@ -152,6 +153,24 @@ engine.shutdown()
 
 Set `SGLANG_FORCE_DEVICE_SPYRE=1` to place supported model-body operations on
 Spyre while SGLang keeps host-side scheduling tensors on CPU.
+
+### Tensor parallelism
+
+Pass `tp_size=2` or `4` (`--tp-size` on `sglang serve`). Each rank runs in its
+own scheduler process on its own card, and collectives on Spyre tensors go
+through spyreccl ([`distributed.py`](sglang_spyre_backend/distributed.py)), as
+in spyre-inference. Use `dtype="float16"`.
+
+On Spyre virtual functions (`FLEX_DEVICE=VF`), spyre-comms' default per-peer
+message table (1024 entries) overflows at TP2 with `Exceeded HMLT size`. Set
+`SPYRE_COMMS_HDMA_VF_MAX_MESSAGES=16384` before launching; the rank processes
+inherit it. 16384 is an empirical bound: it passed every case up to 8
+concurrent 3072-token prompts, where 4096 failed at 4 concurrent 1024-token
+prompts in both sglang-spyre and spyre-inference.
+
+On a host with fewer NUMA nodes than ranks (IBM Z LPARs expose one), the
+platform splits the CPUs evenly across ranks via `SGLANG_CPU_OMP_THREADS_BIND`
+unless you set it; then also pass `max_total_tokens`.
 
 ## Verification and benchmark
 
