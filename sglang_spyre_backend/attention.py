@@ -63,7 +63,8 @@ def _ceil_to(value: int, alignment: int) -> int:
 class SpyreAttentionBackend(AttentionBackend):
     """spyre-inference head-major paged attention behind SGLang's backend API.
 
-    Decoder self-attention, TP=1. Batches of several sequences are accepted by the
+    Decoder self-attention; at TP>1 each rank holds its own heads (SGLang's
+    per-rank ``tp_*_head_num``) and its own KV pool. Batches of several sequences are accepted by the
     builder and the batched decode kernel, as in spyre-inference; the engine
     defaults keep ``max_running_requests=1`` for the validated configuration.
     """
